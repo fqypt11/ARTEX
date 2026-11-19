@@ -266,14 +266,31 @@ func (s *Server) restoreTaskRuntimes() {
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
-		lifecycle := t.lifecycleSnapshot()
 		// clear stale 'running' intents from a prior crash/restart (no live worker
 		// owns them) so they re-claim instead of spinning forever in the UI.
 		if n, _ := t.Store.ResetRunningIntents(); n > 0 {
 			log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
 		}
+		lifecycle := t.lifecycleSnapshot()
+		if !isTerminalStatus(lifecycle.Status) && lifecycle.RunWindowEnabled {
+			open, err := s.taskRunWindowOpen(t, time.Now())
+			if err != nil {
+				log.Printf("[schedule] task %s 恢复时解析时间窗失败: %v", t.ID, err)
+			} else if !open {
+				if _, err := s.pauseTaskForSchedule(t); err != nil {
+					log.Printf("[schedule] task %s 恢复时自动暂停失败: %v", t.ID, err)
+				}
+				lifecycle = t.lifecycleSnapshot()
+			}
+		}
 		if lifecycle.Paused {
-			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
+			if !s.engine.IsPaused(t.ID) {
+				cause := error(agent.AbortPausedOnReload)
+				if lifecycle.SchedulePaused {
+					cause = agent.AbortPausedBySchedule
+				}
+				s.engine.Pause(t.ID, cause)
+			}
 		}
 		// 任务级超时:为每个未终态、带 timeout 的任务起 deadline 协调器,独立于 planner/worker
 		// loop——非活跃任务重启后也能在到点后被收尾(deadline 已过则立即走收尾时序)。
@@ -832,6 +849,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
 
+	mux.HandleFunc("GET /api/tasks/{id}/src", s.srcStateHTTP)
+	mux.HandleFunc("GET /api/tasks/{id}/src/evidence/{evidence_id}/raw", s.srcRawEvidenceHTTP)
+	mux.HandleFunc("POST /api/tasks/{id}/src/freeze", s.srcFreezeHTTP)
+	mux.HandleFunc("GET /api/findings/{id}/src-evidence", s.srcFindingEvidenceHTTP)
 	mux.HandleFunc("GET /api/agents", s.pgListAgents)
 	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
 	mux.HandleFunc("GET /api/agents/{key}", s.pgGetAgent)
@@ -1124,8 +1145,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" {
-		writeErr(w, 400, "action must be pause|resume")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "run_now" {
+		writeErr(w, 400, "action must be pause|resume|run_now")
 		return
 	}
 	result, err := s.applyTaskControl(t, req.Action)
@@ -1443,18 +1464,24 @@ func truncateReply(s string) string {
 }
 
 type createTaskReq struct {
-	Name                 string   `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
-	CategoryID           *int64   `json:"category_id,omitempty"`
-	Description          string   `json:"description"`
-	Goal                 string   `json:"goal"`
-	LLMProfileID         *int64   `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
-	LLMProfileIDs        []int64  `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
-	SourceTaskIDs        []string `json:"source_task_ids,omitempty"`   // 仅直接、只读继承的来源任务
-	CompanyIDs           []int64  `json:"company_ids,omitempty"`       // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
-	TimeoutSeconds       int      `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
-	PlanHeartbeatSeconds int      `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
-	SeedFirstIntent      *bool    `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
-	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
+	Mode                 string       `json:"mode"`
+	SRCConfig            db.SRCConfig `json:"src_config"`
+	Name                 string       `json:"name,omitempty"` // 可选任务名称;省略/空=未命名
+	CategoryID           *int64       `json:"category_id,omitempty"`
+	Description          string       `json:"description"`
+	Goal                 string       `json:"goal"`
+	LLMProfileID         *int64       `json:"llm_profile_id,omitempty"`    // 指定运行本任务的 LLM 配置;省略/null=用激活配置
+	LLMProfileIDs        []int64      `json:"llm_profile_ids,omitempty"`   // 有序任务级配置链;第一项初始生效
+	SourceTaskIDs        []string     `json:"source_task_ids,omitempty"`   // 仅直接、只读继承的来源任务
+	CompanyIDs           []int64      `json:"company_ids,omitempty"`       // 关联企业范围并快照关联当前企业资产;不复制资产或强制生成意图
+	TimeoutSeconds       int          `json:"timeout_seconds"`             // 任务级超时(秒);0/省略=不限时
+	PlanHeartbeatSeconds int          `json:"plan_heartbeat_seconds"`      // planner 心跳触发间隔(秒);0/省略=默认600(10min);下限=默认=600,低于自动抬到600
+	SeedFirstIntent      *bool        `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
+	CoverageEnabled      *bool        `json:"coverage_enabled,omitempty"`  // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
+	RunWindowEnabled     bool         `json:"run_window_enabled"`
+	RunWindowStartMinute int          `json:"run_window_start_minute"`
+	RunWindowEndMinute   int          `json:"run_window_end_minute"`
+	RunWindowTimezone    string       `json:"run_window_timezone"`
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 }
@@ -1508,12 +1535,25 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "任务级拦截规则无效："+err.Error())
 		return
 	}
+	mode, cfg, timeout, err := db.NormalizeTaskMode(req.Mode, req.SRCConfig, req.TimeoutSeconds, len(sourceIDs), len(req.CompanyIDs))
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if mode == db.ModeSRC && req.SeedFirstIntent != nil && *req.SeedFirstIntent {
+		writeErr(w, 400, "SRC 模式先规划有限清单，不支持种子意图")
+		return
+	}
+	req.Mode, req.SRCConfig, req.TimeoutSeconds = mode, cfg, timeout
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
+		Mode: req.Mode, SRCConfig: req.SRCConfig,
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
-		CoverageEnabled: req.CoverageEnabled,
-		InterceptRules:  interceptRules,
+		CoverageEnabled:  req.CoverageEnabled,
+		RunWindowEnabled: req.RunWindowEnabled, RunWindowStartMinute: req.RunWindowStartMinute,
+		RunWindowEndMinute: req.RunWindowEndMinute, RunWindowTimezone: req.RunWindowTimezone,
+		InterceptRules: interceptRules,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -1522,6 +1562,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, db.ErrTaskCompanyIDsInvalid) || errors.Is(err, db.ErrTaskCompanyNotFound) {
 			writeErr(w, 400, "关联企业不存在或无效")
+			return
+		}
+		if errors.Is(err, db.ErrTaskRunWindowInvalid) {
+			writeErr(w, 400, err.Error())
 			return
 		}
 		writeErr(w, 500, err.Error())
@@ -1665,6 +1709,9 @@ func (s *Server) llmHost() string {
 }
 
 func (s *Server) seed(t *Task, text string) {
+	if t.Mode == db.ModeSRC {
+		return
+	} // SRC targets come only from its immutable explicit allowlist.
 	scheme, host, port, ok := parseTarget(text)
 	if !ok {
 		log.Printf("[seed] task %s: 未能从 %q 解析出目标 host/IP，不创建站点（请手动配置 scope）", t.ID, text)
@@ -3726,6 +3773,10 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		ma = s.agentsForTask(t).main
 	}
 	if ma != nil {
+		if t.Mode == db.ModeSRC {
+			id, _ := strconv.ParseInt(t.ID, 10, 64)
+			ctx = agent.WithSRCPolicy(ctx, &agent.SRCPolicy{TaskID: id, Config: t.SRCConfig})
+		}
 		// Run the agent on a per-turn cancellable ctx (NOT r.Context()): the turn can
 		// take minutes (multi-tool loop), and binding it to the request lifecycle meant
 		// a page reload / proxy timeout cancelled it mid-run ("context canceled"). The

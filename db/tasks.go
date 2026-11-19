@@ -11,21 +11,24 @@ import (
 
 // Task is a row in the task registry (1:1 with an exploration).
 type Task struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"` // 可选任务名称;空=未命名
-	CategoryID    *int64     `json:"category_id,omitempty"`
-	CategoryName  string     `json:"category_name,omitempty"`
-	Pinned        bool       `json:"pinned"`
-	PinnedAt      *time.Time `json:"pinned_at,omitempty"`
-	Description   string     `json:"description"`
-	Goal          string     `json:"goal"`
-	ExplorationID int64      `json:"exploration_id"`
-	Status        string     `json:"status"`
-	Paused        bool       `json:"paused"`
-	Queued        bool       `json:"queued"`
-	QueuedAt      *time.Time `json:"queued_at,omitempty"`
-	QueueMode     string     `json:"queue_mode,omitempty"`
-	LLMProfileID  *int64     `json:"llm_profile_id,omitempty"`
+	Mode           string     `json:"mode"`
+	SRCConfig      SRCConfig  `json:"src_config"`
+	ID             int64      `json:"id"`
+	Name           string     `json:"name"` // 可选任务名称;空=未命名
+	CategoryID     *int64     `json:"category_id,omitempty"`
+	CategoryName   string     `json:"category_name,omitempty"`
+	Pinned         bool       `json:"pinned"`
+	PinnedAt       *time.Time `json:"pinned_at,omitempty"`
+	Description    string     `json:"description"`
+	Goal           string     `json:"goal"`
+	ExplorationID  int64      `json:"exploration_id"`
+	Status         string     `json:"status"`
+	Paused         bool       `json:"paused"`
+	SchedulePaused bool       `json:"schedule_paused"`
+	Queued         bool       `json:"queued"`
+	QueuedAt       *time.Time `json:"queued_at,omitempty"`
+	QueueMode      string     `json:"queue_mode,omitempty"`
+	LLMProfileID   *int64     `json:"llm_profile_id,omitempty"`
 	// Task-level ordered LLM chain. LLMProfileID remains the compatibility alias
 	// for ActiveLLMProfileID while older API clients still send one profile id.
 	LLMProfileIDs      []int64    `json:"llm_profile_ids,omitempty"`
@@ -45,6 +48,13 @@ type Task struct {
 	// planner 心跳触发间隔(秒)：距上轮 plan 结束/任务开始满该值且期间无触发 → 触发一轮。
 	// 下限=默认=300(5min)，低于一律抬到 300(在 CreateTask 归一)。见 docs/planner-trigger-impl-plan.md
 	PlanHeartbeatSeconds int `json:"plan_heartbeat_seconds"`
+	// Optional daily execution window. The start is inclusive and the end is
+	// exclusive; start > end represents a window that crosses midnight.
+	RunWindowEnabled       bool       `json:"run_window_enabled"`
+	RunWindowStartMinute   int        `json:"run_window_start_minute"`
+	RunWindowEndMinute     int        `json:"run_window_end_minute"`
+	RunWindowTimezone      string     `json:"run_window_timezone"`
+	RunWindowOverrideUntil *time.Time `json:"run_window_override_until,omitempty"`
 	// CoverageEnabled 是「资产覆盖度功能」总开关(默认 true)。false 时：不计算/不展示测试
 	// 覆盖度、不自动累积 task_scope(source=auto)、不给 agent 开放 add_task_scope/
 	// list_untested_assets、态势里不注入 coverage 块(scope 字段仍保留)。company 关联
@@ -144,6 +154,8 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 // TaskCreateOptions contains the task data that must be committed atomically
 // with the task/exploration row.
 type TaskCreateOptions struct {
+	Mode                 string
+	SRCConfig            SRCConfig
 	Name                 string // 可选任务名称;空=未命名
 	CategoryID           *int64
 	SourceTaskIDs        []int64
@@ -151,6 +163,10 @@ type TaskCreateOptions struct {
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	PlanHeartbeatSeconds int
+	RunWindowEnabled     bool
+	RunWindowStartMinute int
+	RunWindowEndMinute   int
+	RunWindowTimezone    string
 	// CoverageEnabled 是「资产覆盖度功能」开关;nil=默认开(true)，让不关心该开关的创建
 	// 路径(编排 spawn、老 API)沿用原行为。仅 web 创建任务时可显式传 false 关闭。
 	CoverageEnabled *bool
@@ -161,6 +177,11 @@ type TaskCreateOptions struct {
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
 // and the ordered task LLM chain in one transaction.
 func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOptions) (*Task, error) {
+	mode, cfg, timeout, modeErr := NormalizeTaskMode(opts.Mode, opts.SRCConfig, opts.TimeoutSeconds, len(opts.SourceTaskIDs), len(opts.CompanyIDs))
+	if modeErr != nil {
+		return nil, modeErr
+	}
+	opts.Mode, opts.SRCConfig, opts.TimeoutSeconds = mode, cfg, timeout
 	if len(opts.SourceTaskIDs) > MaxTaskSourceCount {
 		return nil, fmt.Errorf("too many source tasks: got %d, maximum is %d", len(opts.SourceTaskIDs), MaxTaskSourceCount)
 	}
@@ -169,6 +190,17 @@ func (d *DB) CreateTaskWithOptions(description, goal string, opts TaskCreateOpti
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
+	opts.RunWindowStartMinute, opts.RunWindowEndMinute, opts.RunWindowTimezone, err = NormalizeTaskRunWindow(
+		opts.RunWindowEnabled, opts.RunWindowStartMinute, opts.RunWindowEndMinute, opts.RunWindowTimezone,
+	)
+	if err != nil {
+		return nil, err
+	}
+	windowOpen, err := TaskRunWindowOpen(opts.RunWindowEnabled, opts.RunWindowStartMinute, opts.RunWindowEndMinute, opts.RunWindowTimezone, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	initialSchedulePause := opts.RunWindowEnabled && !windowOpen
 	tx, err := d.Begin()
 	if err != nil {
 		return nil, err
@@ -216,6 +248,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		active = &id
 	}
 	t := &Task{
+		Mode: opts.Mode, SRCConfig: opts.SRCConfig,
 		Name: opts.Name, CategoryID: opts.CategoryID, CategoryName: categoryName,
 		Description: description, Goal: goal, ExplorationID: expID,
 		LLMProfileID: active, ActiveLLMProfileID: active,
@@ -223,13 +256,38 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		SourceTaskIDs:  append([]int64(nil), opts.SourceTaskIDs...),
 		CompanyIDs:     append([]int64(nil), opts.CompanyIDs...),
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
-		CoverageEnabled: coverageEnabled,
+		CoverageEnabled:  coverageEnabled,
+		RunWindowEnabled: opts.RunWindowEnabled, RunWindowStartMinute: opts.RunWindowStartMinute,
+		RunWindowEndMinute: opts.RunWindowEndMinute, RunWindowTimezone: opts.RunWindowTimezone,
+		SchedulePaused: initialSchedulePause,
 	}
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id,
+                  timeout_seconds, plan_heartbeat_seconds, coverage_enabled,
+                  run_window_enabled, run_window_start_minute, run_window_end_minute, run_window_timezone,
+                  paused, schedule_paused, schedule_paused_at, queue_mode)
+VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14,
+        CASE WHEN $14 THEN now() ELSE NULL END,
+        CASE WHEN $14 THEN 'bootstrap' ELSE '' END)
+RETURNING id, status, paused, schedule_paused, queue_mode, created_at`,
+		opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled,
+		opts.RunWindowEnabled, opts.RunWindowStartMinute, opts.RunWindowEndMinute, opts.RunWindowTimezone, initialSchedulePause,
+	).Scan(&t.ID, &t.Status, &t.Paused, &t.SchedulePaused, &t.QueueMode, &t.CreatedAt); err != nil {
 		return nil, err
+	}
+	rawSRC, _ := json.Marshal(opts.SRCConfig)
+	if _, err := tx.Exec(`UPDATE tasks SET mode=$2,src_config=$3 WHERE id=$1`, t.ID, opts.Mode, string(rawSRC)); err != nil {
+		return nil, err
+	}
+	if opts.Mode == ModeSRC {
+		if _, err := tx.Exec(`INSERT INTO src_task_state(task_id) VALUES($1)`, t.ID); err != nil {
+			return nil, err
+		}
+		for _, category := range SRCCategories {
+			if _, err := tx.Exec(`INSERT INTO src_checklist(task_id,category) VALUES($1,$2)`, t.ID, category); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
@@ -344,11 +402,15 @@ func insertTaskLLMProfiles(tx *sql.Tx, taskID int64, profileIDs []int64) error {
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), first_run_at, deadline_at`
+description, goal, exploration_id, status, paused, schedule_paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(coverage_enabled,true), run_window_enabled, run_window_start_minute, run_window_end_minute, COALESCE(NULLIF(run_window_timezone,''),'Asia/Shanghai'), run_window_override_until, first_run_at, deadline_at, mode, src_config`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.FirstRunAt, &t.DeadlineAt); err != nil {
+	var rawSRC []byte
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.SchedulePaused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.CoverageEnabled, &t.RunWindowEnabled, &t.RunWindowStartMinute, &t.RunWindowEndMinute, &t.RunWindowTimezone, &t.RunWindowOverrideUntil, &t.FirstRunAt, &t.DeadlineAt, &t.Mode, &rawSRC); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(rawSRC, &t.SRCConfig); err != nil {
 		return nil, err
 	}
 	t.Pinned = t.PinnedAt != nil
@@ -390,22 +452,45 @@ ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, id DESC`)
 
 // TaskPatch updates task list metadata without changing execution state.
 type TaskPatch struct {
-	Name   *string
-	Pinned *bool
+	Name                 *string
+	Pinned               *bool
+	RunWindowEnabled     *bool
+	RunWindowStartMinute *int
+	RunWindowEndMinute   *int
+	RunWindowTimezone    *string
 }
 
 // UpdateTask applies a partial task name/pin mutation and returns the updated row.
 // Re-pinning an already pinned task preserves its original position.
 func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
+	scheduleChanged := patch.RunWindowEnabled != nil || patch.RunWindowStartMinute != nil || patch.RunWindowEndMinute != nil || patch.RunWindowTimezone != nil
+	if scheduleChanged {
+		if patch.RunWindowEnabled == nil || patch.RunWindowStartMinute == nil || patch.RunWindowEndMinute == nil || patch.RunWindowTimezone == nil {
+			return nil, fmt.Errorf("%w: schedule update requires enabled, start, end and timezone", ErrTaskRunWindowInvalid)
+		}
+		start, end, timezone, err := NormalizeTaskRunWindow(*patch.RunWindowEnabled, *patch.RunWindowStartMinute, *patch.RunWindowEndMinute, *patch.RunWindowTimezone)
+		if err != nil {
+			return nil, err
+		}
+		patch.RunWindowStartMinute = &start
+		patch.RunWindowEndMinute = &end
+		patch.RunWindowTimezone = &timezone
+	}
 	task, err := scanTask(d.QueryRow(`UPDATE tasks SET
 	name = CASE WHEN $2::boolean THEN $3 ELSE name END,
 	pinned_at = CASE
 		WHEN $4::boolean IS NULL THEN pinned_at
 		WHEN $4::boolean THEN COALESCE(pinned_at, now())
 		ELSE NULL
-	END
+	END,
+	run_window_enabled = CASE WHEN $5::boolean THEN $6 ELSE run_window_enabled END,
+	run_window_start_minute = CASE WHEN $5::boolean THEN $7 ELSE run_window_start_minute END,
+	run_window_end_minute = CASE WHEN $5::boolean THEN $8 ELSE run_window_end_minute END,
+	run_window_timezone = CASE WHEN $5::boolean THEN $9 ELSE run_window_timezone END,
+	run_window_override_until = CASE WHEN $5::boolean THEN NULL ELSE run_window_override_until END
 WHERE id=$1 AND deleted_at IS NULL
-RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned))
+RETURNING `+taskCols, id, patch.Name != nil, patch.Name, patch.Pinned, scheduleChanged,
+		patch.RunWindowEnabled, patch.RunWindowStartMinute, patch.RunWindowEndMinute, patch.RunWindowTimezone))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -432,7 +517,7 @@ func (d *DB) GetTask(id int64) (*Task, error) {
 
 // SetPaused persists a task's paused flag.
 func (d *DB) SetPaused(id int64, paused bool) error {
-	_, err := d.Exec(`UPDATE tasks SET paused=$1 WHERE id=$2`, paused, id)
+	_, err := d.Exec(`UPDATE tasks SET paused=$1, schedule_paused=false, schedule_paused_at=NULL WHERE id=$2`, paused, id)
 	return err
 }
 

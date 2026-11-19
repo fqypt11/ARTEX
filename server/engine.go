@@ -838,6 +838,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		if e.isSettling(t.ID) {
 			return
 		}
+		if e.srcConverge(ctx, t) {
+			return
+		}
 		// goalless（人工直投）分支：任务已无 open 目标时 planner 不跑——跑了会重判
 		// met→cancelExec 杀掉用户经主 agent 直投的意图。是否结束改由 frontier 决定：
 		// 还有 open/running 意图 → 保持 running、静默等待；意图已全部跑干 → 落 done。
@@ -879,6 +882,21 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.BeginLLMCall(t.ID)
 		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
+		if t.Mode == db.ModeSRC {
+			active, _ := t.Store.HasActiveIntent()
+			if !active {
+				var rounds int
+				_ = e.m.pg.QueryRowContext(ctx, `UPDATE src_task_state SET idle_rounds=idle_rounds+1 WHERE task_id=$1 RETURNING idle_rounds`, taskIDInt).Scan(&rounds)
+				if rounds >= 2 {
+					_ = e.m.pg.SRCFreeze(ctx, taskIDInt)
+				}
+			} else {
+				_, _ = e.m.pg.ExecContext(ctx, `UPDATE src_task_state SET idle_rounds=0 WHERE task_id=$1`, taskIDInt)
+			}
+			if e.srcConverge(ctx, t) {
+				return
+			}
+		}
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s 规划出错: %v", t.ID, err)

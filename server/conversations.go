@@ -807,6 +807,14 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return
 	}
+	if item.taskID > 0 {
+		if task := s.m.ResolveTask(strconv.FormatInt(item.taskID, 10)); task != nil && task.Mode == db.ModeSRC {
+			if _, err := pg.Exec(`UPDATE conversations SET src_task_id=$2 WHERE id=$1`, c.ID, item.taskID); err != nil {
+				log.Printf("[src] trigger context: %v", err)
+				return
+			}
+		}
+	}
 	msg := finalTriggerMessage(item) // prepend the task-context header for single (non-merged) fires
 	if _, err := pg.AppendConvActivity(c.ID, db.Activity{Worker: item.agentKey, Kind: "user", Summary: firstLine(msg, 200), Detail: msg}); err != nil {
 		log.Printf("[trigger] append msg failed: %v", err)

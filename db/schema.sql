@@ -513,6 +513,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     status         TEXT NOT NULL DEFAULT 'created'
                      CHECK (status IN ('created','running','paused','done','failed','timeout')),
     paused         BOOLEAN NOT NULL DEFAULT false,
+    schedule_paused BOOLEAN NOT NULL DEFAULT false,
+    schedule_paused_at TIMESTAMPTZ,
     queued         BOOLEAN NOT NULL DEFAULT false,
     queued_at      TIMESTAMPTZ,
     queue_mode     TEXT NOT NULL DEFAULT '',
@@ -524,6 +526,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     timeout_seconds INTEGER NOT NULL DEFAULT 0,
     plan_heartbeat_seconds INTEGER NOT NULL DEFAULT 300,
     coverage_enabled BOOLEAN NOT NULL DEFAULT true,
+    run_window_enabled BOOLEAN NOT NULL DEFAULT false,
+    run_window_start_minute INTEGER NOT NULL DEFAULT 0,
+    run_window_end_minute INTEGER NOT NULL DEFAULT 0,
+    run_window_timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    run_window_override_until TIMESTAMPTZ,
     pinned_at      TIMESTAMPTZ,
     first_run_at   TIMESTAMPTZ,
     deadline_at    TIMESTAMPTZ,
@@ -546,6 +553,21 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued BOOLEAN NOT NULL DEFAULT false
 -- 给 agent 开放 add_task_scope/list_untested_assets;false=全部关闭(见 task_scope.go)。
 -- 存量任务默认 true 保持原行为;company 关联(task_scope kind=company)不受此开关影响。
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_enabled BOOLEAN NOT NULL DEFAULT true;
+-- 可选的每日运行时间窗。开始时间包含、结束时间不包含；开始晚于结束表示跨午夜。
+-- schedule_paused 区分计划暂停与手动暂停，只有计划暂停才允许调度器自动恢复。
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window_enabled BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window_start_minute INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window_end_minute INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window_timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS run_window_override_until TIMESTAMPTZ;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS schedule_paused BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS schedule_paused_at TIMESTAMPTZ;
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS ck_tasks_run_window_start;
+ALTER TABLE tasks ADD CONSTRAINT ck_tasks_run_window_start CHECK (run_window_start_minute >= 0 AND run_window_start_minute < 1440);
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS ck_tasks_run_window_end;
+ALTER TABLE tasks ADD CONSTRAINT ck_tasks_run_window_end CHECK (run_window_end_minute >= 0 AND run_window_end_minute < 1440);
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS ck_tasks_run_window_distinct;
+ALTER TABLE tasks ADD CONSTRAINT ck_tasks_run_window_distinct CHECK (NOT run_window_enabled OR run_window_start_minute <> run_window_end_minute);
 -- queued_at makes admission FIFO reflect the actual enqueue order rather than the
 -- task creation order. queue_mode distinguishes first bootstrap from resuming an
 -- exploration that already owns goals/history.
@@ -1384,3 +1406,65 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_batch
     ON notification_deliveries(batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel
     ON notification_deliveries(channel_id, id DESC);
+
+-- Additive SRC mode. Existing tasks and all default-mode paths retain their behavior.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS src_config JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS src_task_id BIGINT REFERENCES tasks(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS src_task_state (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    phase TEXT NOT NULL DEFAULT 'exploring',
+    requests INTEGER NOT NULL DEFAULT 0,
+    idle_rounds INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS src_checklist (
+    task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE,
+    category TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'not_tested',
+    notes TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(task_id, category)
+);
+CREATE TABLE IF NOT EXISTS src_http_evidence (
+    id TEXT PRIMARY KEY,
+    task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    intent_id BIGINT NOT NULL DEFAULT 0,
+    url TEXT NOT NULL, method TEXT NOT NULL, status INTEGER NOT NULL,
+    captured_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    request TEXT NOT NULL, response TEXT NOT NULL,
+    request_hash TEXT NOT NULL, response_hash TEXT NOT NULL,
+    truncated BOOLEAN NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS idx_src_http_task ON src_http_evidence(task_id,captured_at);
+ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS tool_call_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS request_bytes BYTEA NOT NULL DEFAULT '';
+ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS response_bytes BYTEA NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS src_finding_evidence (
+    finding_id BIGINT REFERENCES findings(id) ON DELETE CASCADE,
+    evidence_id TEXT REFERENCES src_http_evidence(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    PRIMARY KEY(finding_id,evidence_id)
+);
+CREATE OR REPLACE FUNCTION guard_src_intent() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE taskrow RECORD; phasevalue TEXT; amount INTEGER; casekey TEXT; repetitions INTEGER;
+BEGIN
+    IF NEW.kind <> 'intent' OR current_setting('artex.src_restore',true)='on' THEN RETURN NEW; END IF;
+    SELECT id,src_config,status INTO taskrow FROM tasks WHERE exploration_id=NEW.exploration_id AND mode='src';
+    IF NOT FOUND THEN RETURN NEW; END IF;
+    PERFORM pg_advisory_xact_lock(7344000000 + taskrow.id);
+    SELECT phase INTO phasevalue FROM src_task_state WHERE task_id=taskrow.id FOR UPDATE;
+    IF phasevalue IS DISTINCT FROM 'exploring' OR taskrow.status IN ('done','failed','timeout') THEN
+        RAISE EXCEPTION 'SRC 清单已冻结，禁止新增探索意图';
+    END IF;
+    SELECT count(*) INTO amount FROM exploration_nodes WHERE exploration_id=NEW.exploration_id AND kind='intent';
+    IF amount >= (taskrow.src_config->>'max_intents')::int THEN RAISE EXCEPTION 'SRC 意图总预算已耗尽，请进入收尾'; END IF;
+    casekey := lower(trim(COALESCE(NEW.payload->>'case_key','')));
+    IF casekey='' THEN RAISE EXCEPTION 'SRC 意图需要 case_key：类别|方法|规范接口|参数|身份对照（补验沿用同一 key）'; END IF;
+    SELECT count(*) INTO repetitions FROM exploration_nodes WHERE exploration_id=NEW.exploration_id AND kind='intent' AND lower(trim(payload->>'case_key'))=casekey;
+    IF repetitions>=2 THEN RAISE EXCEPTION 'SRC 同一检查项最多首测一次及补验一次'; END IF;
+    IF repetitions>0 AND EXISTS(SELECT 1 FROM exploration_nodes WHERE exploration_id=NEW.exploration_id AND kind='intent' AND lower(trim(payload->>'case_key'))=casekey AND state IN ('open','running','paused')) THEN
+        RAISE EXCEPTION 'SRC 已有相同检查项待执行或运行中';
+    END IF;
+    RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS trg_guard_src_intent ON exploration_nodes;
+CREATE TRIGGER trg_guard_src_intent BEFORE INSERT ON exploration_nodes FOR EACH ROW EXECUTE FUNCTION guard_src_intent();

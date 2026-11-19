@@ -73,7 +73,7 @@ func TestOpenSeed(t *testing.T) {
 
 	wantAgents := len(builtinAgents)
 	var agents int
-	if err := d.QueryRow(`SELECT count(*) FROM agents WHERE builtin`).Scan(&agents); err != nil {
+	if err := d.QueryRow(`SELECT count(*) FROM agents WHERE builtin AND key NOT IN ('src_planner','src_worker','src_reporter')`).Scan(&agents); err != nil {
 		t.Fatal(err)
 	}
 	if agents != wantAgents {
@@ -105,7 +105,7 @@ WHERE a.key = 'planner'`).Scan(&plannerVars); err != nil {
 		t.Fatal(err)
 	}
 	defer d2.Close()
-	if err := d2.QueryRow(`SELECT count(*) FROM agents WHERE builtin`).Scan(&agents); err != nil {
+	if err := d2.QueryRow(`SELECT count(*) FROM agents WHERE builtin AND key NOT IN ('src_planner','src_worker','src_reporter')`).Scan(&agents); err != nil {
 		t.Fatal(err)
 	}
 	if agents != wantAgents {

@@ -1019,6 +1019,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 
 // intentItem 是 add_intent 批量/单条的一条探索方向。
 type intentItem struct {
+	CaseKey   string            `json:"case_key"`
 	Summary   string            `json:"summary"`
 	AssetIDs  []json.RawMessage `json:"asset_ids"`
 	ParentIDs []json.RawMessage `json:"parent_ids"`
@@ -1065,6 +1066,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	if it.CaseKey != "" {
+		payload["case_key"] = it.CaseKey
+	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}

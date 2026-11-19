@@ -5,11 +5,12 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 
-import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
+import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, Clock3Icon, PauseIcon, PlayIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
+import { TaskRunWindowDialog } from "@/components/task-run-window-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -37,6 +38,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { SRCModePanel } from "@/components/src-mode-panel";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -68,6 +70,14 @@ function taskProfileIDs(task: Task): string[] {
     return task.llm_profile_ids.map(String);
   }
   return task.llm_profile_id ? [String(task.llm_profile_id)] : [];
+}
+
+function taskRunWindowLabel(task: Task): string {
+  const formatMinute = (value: number | undefined) => {
+    const minute = value ?? 0;
+    return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+  };
+  return `${formatMinute(task.run_window_start_minute)}–${formatMinute(task.run_window_end_minute)}（${task.run_window_timezone || "Asia/Shanghai"}）`;
 }
 
 function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
@@ -278,10 +288,16 @@ function TaskDetailInner() {
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
     const next = !paused;
+    let action: "pause" | "resume" | "run_now" = next ? "pause" : "resume";
+    if (task?.schedule_paused) action = "run_now";
     try {
-      await api.controlTask(id, next ? "pause" : "resume");
-      setPaused(next);
-      toast.success(next ? "已暂停探索" : "已恢复探索");
+      const result = await api.controlTask(id, action);
+      setPaused(action === "pause");
+      let message = action === "pause" ? "已暂停探索" : "已恢复探索";
+      if (action === "run_now") message = "已立即发起扫描，本次临时忽略计划时段";
+      if (result.queued) message += "，当前已进入并发队列";
+      toast.success(message);
+      load();
     } catch (e) {
       toast.error("操作失败：" + (e as Error).message);
     }
@@ -336,6 +352,11 @@ function TaskDetailInner() {
     controlIcon = <PlayIcon data-icon="inline-start" />;
     controlLabel = "恢复";
   }
+  if (task.schedule_paused) {
+    controlVariant = "default";
+    controlIcon = <PlayIcon data-icon="inline-start" />;
+    controlLabel = "立即运行";
+  }
   const archiveTrigger = (
     <Button
       size="icon-sm"
@@ -366,6 +387,22 @@ function TaskDetailInner() {
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+          <TaskRunWindowDialog
+            task={task}
+            onUpdated={(updated) => {
+              setTask(updated);
+              setPaused(updated.paused ?? false);
+              load();
+            }}
+          />
+          {task.run_window_enabled && (
+            <span
+              className="hidden items-center gap-1 text-xs whitespace-nowrap text-muted-foreground md:inline-flex"
+              title="每日计划运行时段"
+            >
+              <Clock3Icon className="size-3.5" /> {taskRunWindowLabel(task)}
+            </span>
+          )}
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {canArchive ? (
             <AlertDialog>
@@ -392,7 +429,13 @@ function TaskDetailInner() {
               <TooltipContent>{archiveDisabledReason}</TooltipContent>
             </Tooltip>
           )}
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+          <Button
+            size="sm"
+            variant={controlVariant}
+            onClick={togglePause}
+            disabled={terminal}
+            title={task.schedule_paused ? `立即运行，本次临时忽略 ${taskRunWindowLabel(task)}` : undefined}
+          >
             {controlIcon}
             {controlLabel}
           </Button>
@@ -401,6 +444,7 @@ function TaskDetailInner() {
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
+            {task.mode === "src" && <TabsTrigger value="src">SRC 检查清单</TabsTrigger>}
             {TABS.map((t) => (
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
@@ -417,6 +461,7 @@ function TaskDetailInner() {
 
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
+        {task.mode === "src" && <TabsContent value="src" className="mt-0"><SRCModePanel taskId={id} /></TabsContent>}
         <TabsContent value="sessions" className="mt-0">
           <SessionsTab taskId={id} />
         </TabsContent>

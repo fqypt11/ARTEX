@@ -22,6 +22,7 @@ import {
   ArrowUpDownIcon,
   ArrowUpIcon,
   ChevronRightIcon,
+  Clock3Icon,
   EyeIcon,
   FolderInputIcon,
   GripVerticalIcon,
@@ -48,6 +49,7 @@ import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-ed
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
+import { TaskRunWindowDialog } from "@/components/task-run-window-dialog";
 import { TaskTemplateControls } from "@/components/task-template-controls";
 import {
   AlertDialog,
@@ -252,6 +254,15 @@ function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
   if (status === "paused") return "resume";
   if (PAUSABLE_STATUSES.has(status)) return "pause";
   return null;
+}
+
+function taskRunWindowLabel(task: Task): string {
+  if (!task.run_window_enabled) return "";
+  const formatMinute = (value: number | undefined) => {
+    const minute = value ?? 0;
+    return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+  };
+  return `${formatMinute(task.run_window_start_minute)}–${formatMinute(task.run_window_end_minute)}（${task.run_window_timezone || "Asia/Shanghai"}）`;
 }
 
 type TaskSortField = "id" | "created" | "duration" | "status";
@@ -547,14 +558,18 @@ export default function TasksPage() {
   // 「先勾选再点批量」。清空 lastRef 让下一次轮询即使负载相同也照单接收,否则状态
   // 回写会被去重挡掉、按钮看起来没反应。
   const controlTask = React.useCallback(
-    async (id: string, action: "pause" | "resume") => {
+    async (id: string, action: "pause" | "resume" | "run_now") => {
       try {
         const result = await api.controlTask(id, action);
-        toast.success(
-          action === "pause" ? `任务 #${id} 已暂停` : `任务 #${id} 已继续${result.queued ? "，已进入队列" : ""}`,
-        );
+        let message = `任务 #${id} 已继续${result.queued ? "，已进入队列" : ""}`;
+        if (action === "pause") message = `任务 #${id} 已暂停`;
+        if (action === "run_now") message = `任务 #${id} 已立即运行${result.queued ? "，已进入队列" : ""}`;
+        toast.success(message);
       } catch (e) {
-        toast.error(`${action === "pause" ? "暂停" : "继续"}失败：${(e as Error).message}`);
+        let actionLabel = "继续";
+        if (action === "pause") actionLabel = "暂停";
+        if (action === "run_now") actionLabel = "立即运行";
+        toast.error(`${actionLabel}失败：${(e as Error).message}`);
       } finally {
         // 无论成败都刷新:失败多半是状态已变化,重新拉取才能让按钮回到正确形态。
         lastRef.current = "";
@@ -676,7 +691,10 @@ export default function TasksPage() {
     [selectedTasks],
   );
   const resumableTaskIDs = React.useMemo(
-    () => selectedTasks.filter((task) => taskControlAction(task.status) === "resume").map((task) => task.id),
+    () =>
+      selectedTasks
+        .filter((task) => taskControlAction(task.status) === "resume" && !task.schedule_paused)
+        .map((task) => task.id),
     [selectedTasks],
   );
   const archivableTaskIDs = React.useMemo(
@@ -989,6 +1007,7 @@ export default function TasksPage() {
                       onRename={renameTask}
                       onTogglePinned={toggleTaskPinned}
                       onArchive={queueTaskArchive}
+                      onScheduleUpdated={load}
                       selected={selectedIds.has(task.id)}
                       onSelectedChange={toggleSelected}
                     />
@@ -1164,16 +1183,18 @@ const TaskRow = React.memo(function TaskRow({
   onRename,
   onTogglePinned,
   onArchive,
+  onScheduleUpdated,
   selected,
   onSelectedChange,
 }: {
   task: Task;
   nowSec: number;
   onDelete: (id: string, options: DeleteTaskOptions) => Promise<void>;
-  onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onControl: (id: string, action: "pause" | "resume" | "run_now") => Promise<void>;
   onRename: (task: Task, name: string) => Promise<void>;
   onTogglePinned: (task: Task) => Promise<void>;
   onArchive: (task: Task) => Promise<void>;
+  onScheduleUpdated: (task: Task) => void;
   selected: boolean;
   onSelectedChange: (id: string, checked: boolean) => void;
 }) {
@@ -1209,7 +1230,17 @@ const TaskRow = React.memo(function TaskRow({
         {task.goal}
       </TableCell>
       <TableCell>
-        <StatusBadge domain="task" value={task.status} dot />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusBadge domain="task" value={task.status} dot />
+          {task.schedule_paused && (
+            <span
+              className="inline-flex items-center gap-1 text-xs whitespace-nowrap text-amber-600 dark:text-amber-400"
+              title={`等待计划运行时段 ${taskRunWindowLabel(task)}`}
+            >
+              <Clock3Icon className="size-3.5" /> 等待时段
+            </span>
+          )}
+        </div>
       </TableCell>
       <TableCell className="text-muted-foreground text-center text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (
@@ -1287,6 +1318,7 @@ const TaskRow = React.memo(function TaskRow({
               <EyeIcon />
             </Link>
           </Button>
+          <TaskRunWindowDialog task={task} compact onUpdated={onScheduleUpdated} />
           <TaskControlButton task={task} onControl={onControl} />
           <TaskPinAction task={task} onTogglePinned={onTogglePinned} />
           <TaskArchiveAction task={task} onArchive={onArchive} />
@@ -1373,6 +1405,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
       >
         {task.name?.trim() ? task.name : <span className="text-muted-foreground">未命名</span>}
       </Link>
+      {task.mode === "src" && <Badge variant="outline">SRC</Badge>}
       <Button
         type="button"
         variant="ghost"
@@ -1424,9 +1457,9 @@ function TaskPinAction({ task, onTogglePinned }: { task: Task; onTogglePinned: (
 }
 
 // 三态图标分开写而非嵌套三元:仓库 Biome 基线禁 noNestedTernary。
-function taskControlIcon(pending: boolean, action: "pause" | "resume" | null) {
+function taskControlIcon(pending: boolean, action: "pause" | "resume" | "run_now" | null) {
   if (pending) return <Loader2Icon className="animate-spin" />;
-  if (action === "resume") return <PlayIcon />;
+  if (action === "resume" || action === "run_now") return <PlayIcon />;
   return <PauseIcon />;
 }
 
@@ -1437,11 +1470,12 @@ function TaskControlButton({
   onControl,
 }: {
   task: Task;
-  onControl: (id: string, action: "pause" | "resume") => Promise<void>;
+  onControl: (id: string, action: "pause" | "resume" | "run_now") => Promise<void>;
 }) {
   const [pending, setPending] = React.useState(false);
-  const action = taskControlAction(task.status);
-  const label = action === "resume" ? "继续任务" : "暂停任务";
+  const action = task.schedule_paused ? "run_now" : taskControlAction(task.status);
+  let label = action === "resume" ? "继续任务" : "暂停任务";
+  if (action === "run_now") label = `立即运行（临时忽略 ${taskRunWindowLabel(task)}）`;
   return (
     <Button
       size="icon"
@@ -3072,6 +3106,10 @@ function CreateTaskSheet({
   onCategoriesChanged: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [mode, setMode] = React.useState<"default" | "src">("default");
+  const [srcHosts, setSrcHosts] = React.useState("");
+  const [srcMaxIntents, setSrcMaxIntents] = React.useState("40");
+  const [srcMaxRequests, setSrcMaxRequests] = React.useState("1000");
   const [name, setName] = React.useState("");
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
@@ -3087,6 +3125,10 @@ function CreateTaskSheet({
   const [heartbeatMin, setHeartbeatMin] = React.useState("10"); // planner 心跳(分钟);默认10,下限10(与后端一致)
   const [seedFirstIntent, setSeedFirstIntent] = React.useState(false); // 创建时下发种子意图,worker 免等首轮 planner 直接开跑;默认关闭,走标准先规划再执行
   const [coverageEnabled, setCoverageEnabled] = React.useState(true); // 资产覆盖度功能;默认开。关闭=不计算/展示覆盖度、不累积范围、隐藏范围类工具(company 关联不受影响)
+  const [runWindowEnabled, setRunWindowEnabled] = React.useState(false);
+  const [runWindowStart, setRunWindowStart] = React.useState("00:30");
+  const [runWindowEnd, setRunWindowEnd] = React.useState("08:30");
+  const [runWindowTimezone, setRunWindowTimezone] = React.useState("Asia/Shanghai");
   const [interceptRules, setInterceptRules] = React.useState<AssetInterceptRuleInput[]>([]); // 任务级资产拦截规则(仅本任务生效,不进全局表)
   // 方式1 文件上传:建任务前把文件暂存到 drafts/<draftId>/uploads/,拿回绝对路径追加进描述。
   const [uploading, setUploading] = React.useState(false);
@@ -3105,6 +3147,8 @@ function CreateTaskSheet({
       .companies()
       .then(setCompanies)
       .catch(() => setCompanies([]));
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (timezone) setRunWindowTimezone(timezone);
   }, []);
 
   // pickFiles uploads the chosen files into this draft's staging dir and appends their
@@ -3138,22 +3182,43 @@ function CreateTaskSheet({
       toast.error(`最多关联 ${MAX_SOURCE_TASKS} 个来源任务`);
       return;
     }
+    const minuteOfDay = (value: string) => {
+      if (!/^\d{2}:\d{2}$/.test(value)) return -1;
+      const [hour, minute] = value.split(":").map(Number);
+      return hour * 60 + minute;
+    };
+    const runWindowStartMinute = minuteOfDay(runWindowStart);
+    const runWindowEndMinute = minuteOfDay(runWindowEnd);
+    if (runWindowEnabled && (runWindowStartMinute < 0 || runWindowEndMinute < 0)) {
+      toast.error("请填写完整的每日运行开始与结束时间");
+      return;
+    }
+    if (runWindowEnabled && runWindowStartMinute === runWindowEndMinute) {
+      toast.error("每日运行时间窗的开始与结束时间不能相同");
+      return;
+    }
     setCreating(true);
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // 下限 10min，与后端归一一致
       await api.createTask({
+        mode,
+        srcConfig: mode === "src" ? { allowed_hosts: srcHosts.split(/[\s,，]+/).filter(Boolean), max_intents: Number(srcMaxIntents), max_requests: Number(srcMaxRequests) } : undefined,
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
         goal: goal.trim(),
         llmProfileIds: llmProfileIDs.map(Number),
-        sourceTaskIds: sourceTaskIDs,
-        companyIds: companyIDs,
-        timeoutSeconds: timeoutSec,
-        seedFirstIntent,
+        sourceTaskIds: mode === "src" ? [] : sourceTaskIDs,
+        companyIds: mode === "src" ? [] : companyIDs,
+        timeoutSeconds: mode === "src" && timeoutSec === 0 ? 5400 : timeoutSec,
+        seedFirstIntent: mode === "src" ? false : seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
+        runWindowEnabled,
+        runWindowStartMinute,
+        runWindowEndMinute,
+        runWindowTimezone,
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3171,6 +3236,9 @@ function CreateTaskSheet({
       setHeartbeatMin("10");
       setSeedFirstIntent(false);
       setCoverageEnabled(true);
+      setRunWindowEnabled(false);
+      setRunWindowStart("00:30");
+      setRunWindowEnd("08:30");
       setInterceptRules([]);
       setUploadCount(0);
       draftIdRef.current = "";
@@ -3204,6 +3272,16 @@ function CreateTaskSheet({
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
+            <div className="grid gap-2">
+              <Label htmlFor="task-mode">任务模式</Label>
+              <select id="task-mode" className="h-9 rounded-md border bg-background px-3 text-sm" value={mode} onChange={(e) => setMode(e.target.value as "default" | "src")}><option value="default">默认模式（保留原有流程）</option><option value="src">SRC 模式（黑盒、有限检查、自动留证）</option></select>
+              {mode === "src" && <div className="grid gap-3 rounded-md border p-3">
+                <p className="text-sm text-muted-foreground">使用独立 SRC Agent；不读取本机源码、不继承其他任务或企业资产。未填写时限时默认 90 分钟。仅开放受控 HTTP 与任务证据工具，通用 Shell 和任意脚本执行关闭。</p>
+                <Label htmlFor="src-hosts">授权主机（每行一个，自定义端口请保留）</Label>
+                <Textarea id="src-hosts" placeholder="127.0.0.1:8888" value={srcHosts} onChange={(e) => setSrcHosts(e.target.value)} />
+                <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="src-intents">意图总上限（1–200）</Label><Input id="src-intents" type="number" min={1} max={200} value={srcMaxIntents} onChange={(e) => setSrcMaxIntents(e.target.value)} /></div><div><Label htmlFor="src-requests">请求总上限（1–10000）</Label><Input id="src-requests" type="number" min={1} max={10000} value={srcMaxRequests} onChange={(e) => setSrcMaxRequests(e.target.value)} /></div></div>
+              </div>}
+            </div>
             <TaskTemplateControls
               description={description}
               goal={goal}
@@ -3249,8 +3327,8 @@ function CreateTaskSheet({
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />
-              {/* 上传文件(可多选):暂存到 drafts/,把绝对路径追加进上方描述,worker 据此 Read/Bash 打开。 */}
-              <div className="flex flex-wrap items-center gap-2">
+              {/* 默认模式保留文件上传；SRC 只读取本任务 HTTP 证据。 */}
+              {mode === "default" && <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -3273,19 +3351,19 @@ function CreateTaskSheet({
                     ? `已上传 ${uploadCount} 个文件，绝对路径已追加到描述末尾（可编辑）`
                     : "可多选；上传后把文件的绝对路径追加到描述，供 worker 用 Read/Bash 打开"}
                 </span>
-              </div>
+              </div>}
             </div>
             <div className="grid gap-2">
               <Label htmlFor="goal">目标</Label>
               <Textarea
                 id="goal"
                 className="min-h-32"
-                placeholder="要达成什么，例如：拿下后台管理权限、获取服务器权限"
+                placeholder={mode === "src" ? "例如：按 OWASP Top 10 检查登录及订单接口，只验证授权测试账号和对象，报告已证明的问题" : "要达成什么，例如：拿下后台管理权限、获取服务器权限"}
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
               />
             </div>
-            <Field>
+            {mode === "default" && <><Field>
               <FieldLabel htmlFor="source-tasks">关联任务</FieldLabel>
               <SourceTaskPicker
                 tasks={tasks}
@@ -3310,12 +3388,59 @@ function CreateTaskSheet({
                 创建任务时会将所选企业当前已有资产加入“测试资产”，并将域名、IP、CIDR、ICP 和企业关键词提供给 Agent
                 作为范围上下文；不会自动生成意图或强制改变执行目标。
               </FieldDescription>
-            </Field>
+            </Field></>}
             <Field>
               <FieldLabel htmlFor="task-intercept-rules">任务级资产拦截 / 允许规则（可选）</FieldLabel>
               <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
               <FieldDescription>
                 仅对本任务生效，不写入全局规则。判定顺序：先按「拦截」规则（含全局）匹配，命中即禁止测试；未命中且本任务配置了「允许」规则时，须命中某条允许规则才放行，否则同样不允许测试；未配置任何允许规则则不启用白名单。
+              </FieldDescription>
+            </Field>
+            <Field>
+              <label htmlFor="run-window-enabled" className="flex items-center gap-2 text-sm font-medium">
+                <Checkbox
+                  id="run-window-enabled"
+                  checked={runWindowEnabled}
+                  onCheckedChange={(value) => setRunWindowEnabled(!!value)}
+                />
+                仅在每日指定时段运行
+              </label>
+              {runWindowEnabled && (
+                <div className="flex flex-wrap items-end gap-3 rounded-md border bg-muted/30 p-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="run-window-start">开始</Label>
+                    <Input
+                      id="run-window-start"
+                      type="time"
+                      className="w-36"
+                      value={runWindowStart}
+                      onChange={(event) => setRunWindowStart(event.target.value)}
+                    />
+                  </div>
+                  <span className="pb-2 text-muted-foreground">至</span>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="run-window-end">结束</Label>
+                    <Input
+                      id="run-window-end"
+                      type="time"
+                      className="w-36"
+                      value={runWindowEnd}
+                      onChange={(event) => setRunWindowEnd(event.target.value)}
+                    />
+                  </div>
+                  <div className="grid min-w-48 flex-1 gap-1.5">
+                    <Label htmlFor="run-window-timezone">时区</Label>
+                    <Input
+                      id="run-window-timezone"
+                      value={runWindowTimezone}
+                      onChange={(event) => setRunWindowTimezone(event.target.value)}
+                      placeholder="Asia/Shanghai"
+                    />
+                  </div>
+                </div>
+              )}
+              <FieldDescription>
+                到达结束时间后自动暂停并保存扫描状态，下一次进入运行时段后自动恢复；开始时间晚于结束时间表示跨午夜。
               </FieldDescription>
             </Field>
             <Field>

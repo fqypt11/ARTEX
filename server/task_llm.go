@@ -119,6 +119,12 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 	if pt == nil {
 		return taskLLMSelection{}, fmt.Errorf("task %s not found", r.taskID)
 	}
+	if strings.HasPrefix(r.agentKey, "src_") {
+		a, e := r.s.m.pg.GetAgentByKey(r.agentKey)
+		if e != nil || a == nil || !a.Enabled {
+			return taskLLMSelection{}, fmt.Errorf("SRC Agent %s 不可用或已停用", r.agentKey)
+		}
+	}
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
@@ -533,6 +539,13 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 		_, _, unboundReady = s.globalProvider()
 	}
 	for _, key := range agentKeys {
+		key = agent.SRCKey(t.Mode, key)
+		if strings.HasPrefix(key, "src_") {
+			a, e := s.m.pg.GetAgentByKey(key)
+			if e != nil || a == nil || !a.Enabled {
+				return false
+			}
+		}
 		if _, _, ok := s.agentBindingProvider(key); ok {
 			continue
 		}
@@ -555,23 +568,24 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	if bundle := s.taskAgents[t.ID]; bundle != nil {
 		return bundle
 	}
+	plannerKey, workerKey := agent.SRCKey(t.Mode, "planner"), agent.SRCKey(t.Mode, "worker")
 	goalRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "goals"}
-	plannerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "planner"}
-	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "worker"}
+	plannerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: plannerKey}
+	workerRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: workerKey}
 	mainRuntime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: "mainagent"}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	window := workerRuntime.CompactionWindow()
-	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns("worker"))
+	wk := agent.NewWorker(workerRuntime, "task-router", s.m.dir, tx, window, s.agentMaxTurns(workerKey))
 	wk.SetFindingRecorder(s.evidenceStore())
 	wk.SetCompactionWindowResolver(workerRuntime.CompactionWindow)
 	wk.SetNonStreaming(workerRuntime.nonStreaming) // 按任务当前激活 profile 的流式开关(每轮读)
 	wk.SetMaxTokens(workerRuntime.maxTokens)       // 同上,输出上限也跟随当前激活 profile
 	wk.SetNoaEnabled(s.m.NoaCompactionEnabled)     // 实验功能:noa 上下文压缩(平台级开关,每 run 读)
-	wk.SetRunTimeout(time.Duration(s.agentRunSeconds("worker")) * time.Second)
+	wk.SetRunTimeout(time.Duration(s.agentRunSeconds(workerKey)) * time.Second)
 	wk.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	wk.SetWebSearch(s.webSearchFor("worker"))
+	wk.SetWebSearch(s.webSearchFor(workerKey))
 	wk.SetConstraintInject(s.constraintInjectWorker) // 操作约束注入 worker(可配置,默认开)
-	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
+	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns(plannerKey))
 	pl.SetFindingRecorder(s.evidenceStore())
 	pl.SetCompactionWindowResolver(plannerRuntime.CompactionWindow)
 	pl.SetNonStreaming(plannerRuntime.nonStreaming)
@@ -580,7 +594,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetSteerWork(s.engine.SteerWork)
 	pl.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
-	pl.SetWebSearch(s.webSearchFor("planner"))
+	pl.SetWebSearch(s.webSearchFor(plannerKey))
 	pl.SetConstraintInject(s.constraintInjectPlanner) // 操作约束注入 planner(可配置,默认开)
 	// cold-digest §7: 冷节点后台压缩。引擎经权威解析器实际驱动的就是这套 per-task planner
 	// (agentsForTask),Compactor 必须接在这里。走任务路由的 planner provider(§4:与 agent

@@ -116,6 +116,10 @@ func (e *Engine) stampFirstRun(t *Task) {
 // worker/planner can clamp their wall-clock budget and pick per-run vs task-timeout
 // wrap-up words. final marks the coordinator-driven terminal planner round.
 func (e *Engine) clockCtx(base context.Context, t *Task, final bool) context.Context {
+	if t.Mode == db.ModeSRC {
+		id, _ := strconv.ParseInt(t.ID, 10, 64)
+		base = agent.WithSRCPolicy(base, &agent.SRCPolicy{TaskID: id, Config: t.SRCConfig})
+	}
 	dl := e.taskDeadline(t)
 	if dl <= 0 && !final {
 		return base // no timeout → unchanged behavior
@@ -157,6 +161,14 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		}
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
+		}
+		// Planned off-window time does not consume the task timeout. Admission
+		// extends the persisted deadline before this task is resumed.
+		if t.lifecycleSnapshot().SchedulePaused {
+			if sleepCtx(ctx, deadlinePollInterval) {
+				return
+			}
+			continue
 		}
 		dl := e.taskDeadline(t)
 		if dl <= 0 {

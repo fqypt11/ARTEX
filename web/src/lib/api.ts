@@ -259,6 +259,12 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    mode?: "default" | "src";
+    srcConfig?: { allowed_hosts: string[]; max_intents: number; max_requests: number };
+    runWindowEnabled?: boolean;
+    runWindowStartMinute?: number;
+    runWindowEndMinute?: number;
+    runWindowTimezone?: string;
     interceptRules?: AssetInterceptRuleInput[];
   }) =>
     post<Task>("/tasks", {
@@ -272,11 +278,27 @@ export const api = {
       timeout_seconds: input.timeoutSeconds ?? 0,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = 后端归一到默认 600(10min)
-      coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
+      mode: input.mode ?? "default",
+        src_config: input.srcConfig,
+        coverage_enabled: input.coverageEnabled ?? true, // 默认开;false=关闭资产覆盖度功能
+      run_window_enabled: input.runWindowEnabled ?? false,
+      run_window_start_minute: input.runWindowStartMinute ?? 0,
+      run_window_end_minute: input.runWindowEndMinute ?? 0,
+      run_window_timezone: input.runWindowTimezone ?? "Asia/Shanghai",
       intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
-  updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
+  updateTask: (
+    id: string,
+    input: {
+      name?: string;
+      pinned?: boolean;
+      run_window_enabled?: boolean;
+      run_window_start_minute?: number;
+      run_window_end_minute?: number;
+      run_window_timezone?: string;
+    },
+  ) => patch<Task>(`/tasks/${id}`, input),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
@@ -312,7 +334,7 @@ export const api = {
       active_llm_profile_id: activeLLMProfileId ?? null,
     }),
   deleteTask: (id: string, options: DeleteTaskOptions) => del<DeleteTaskResult>(`/tasks/${id}`, options),
-  controlTask: (id: string, action: "pause" | "resume") =>
+  controlTask: (id: string, action: "pause" | "resume" | "run_now") =>
     post<{ id: string; paused: boolean; queued: boolean; status: string }>(`/tasks/${id}/control`, { action }),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),

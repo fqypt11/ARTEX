@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -93,7 +94,7 @@ func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, er
 	return s.applyTaskControlWithCause(t, action, agent.AbortPausedByUser)
 }
 
-func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error) (taskControlResult, error) {
+func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause error, scheduled ...bool) (taskControlResult, error) {
 	if t == nil {
 		return taskControlResult{}, fmt.Errorf("task not found")
 	}
@@ -122,30 +123,85 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if pauseCause == nil {
 			pauseCause = agent.AbortPausedByUser
 		}
+		bySchedule := len(scheduled) > 0 && scheduled[0]
 		s.engine.Pause(t.ID, pauseCause)
-		if err := s.m.ApplyTaskPause(t.ID); err != nil {
+		var pauseErr error
+		if bySchedule {
+			pauseErr = s.m.ApplyTaskSchedulePause(t.ID)
+		} else {
+			pauseErr = s.m.ApplyTaskPause(t.ID)
+		}
+		if pauseErr != nil {
 			if !wasEnginePaused && !wasQueued {
 				s.engine.Resume(t)
 			}
-			return out, err
+			return out, pauseErr
 		}
 		// Main Agent is independently cancellable. Only cancel its current turn
 		// after the persistent pause commits, so a failed control request is fully
 		// compensated and does not lose an otherwise valid conversation turn.
-		s.cancelTaskChat(t.ID, agent.AbortChatPausedWithTask)
+		chatCause := error(agent.AbortChatPausedWithTask)
+		if bySchedule {
+			chatCause = agent.AbortChatPausedBySchedule
+		}
+		s.cancelTaskChat(t.ID, chatCause)
 		out.Paused, out.Status = true, "paused"
 		go s.reconcileConcurrency()
 	case "resume":
+		lifecycle := t.lifecycleSnapshot()
+		if lifecycle.RunWindowEnabled {
+			open, err := s.taskRunWindowOpen(t, time.Now())
+			if err != nil {
+				return out, err
+			}
+			if !open {
+				return out, fmt.Errorf("当前不在任务的计划运行时段（%s），进入时段后将自动恢复", formatTaskRunWindow(t))
+			}
+		}
 		queued, err := s.admitPausedTask(t)
 		if err != nil {
 			return out, err
 		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
+	case "run_now":
+		lifecycle := t.lifecycleSnapshot()
+		if isTerminalStatus(lifecycle.Status) {
+			return out, fmt.Errorf("终态任务不能立即运行")
+		}
+		if !lifecycle.RunWindowEnabled {
+			return out, fmt.Errorf("任务未启用计划运行时段")
+		}
+		if !lifecycle.Paused || !lifecycle.SchedulePaused {
+			return out, fmt.Errorf("仅等待计划时段的任务可以立即运行")
+		}
+		until, err := db.TaskRunWindowNextEnd(true, lifecycle.RunWindowStartMinute, lifecycle.RunWindowEndMinute, lifecycle.RunWindowTimezone, time.Now())
+		if err != nil {
+			return out, err
+		}
+		if err := s.m.SetTaskRunWindowOverride(t.ID, &until); err != nil {
+			return out, err
+		}
+		queued, err := s.admitPausedTask(t)
+		if err != nil {
+			_ = s.m.SetTaskRunWindowOverride(t.ID, nil)
+			return out, err
+		}
+		out.Queued = queued
+		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
+		location, _ := time.LoadLocation(lifecycle.RunWindowTimezone)
+		if location == nil {
+			location = time.Local
+		}
+		summary := fmt.Sprintf("用户选择立即运行，本次临时忽略计划时段至 %s", until.In(location).Format("2006-01-02 15:04 MST"))
+		if queued {
+			summary += "；当前进入并发队列"
+		}
+		s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
 	default:
-		return out, fmt.Errorf("action must be pause|resume")
+		return out, fmt.Errorf("action must be pause|resume|run_now")
 	}
-	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "已暂停", "resume": "已继续"}[action])
+	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "已暂停", "resume": "已继续", "run_now": "已立即运行"}[action])
 	return out, nil
 }
 

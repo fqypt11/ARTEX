@@ -5,6 +5,8 @@ export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | 
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
 export interface Task {
+  mode?: "default" | "src";
+  src_config?: { allowed_hosts: string[]; max_intents: number; max_requests: number };
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述
   category_id?: number;
@@ -20,6 +22,7 @@ export interface Task {
   completed_unix?: number; // completed_at as unix seconds (0/undef if unfinished)
   last_activity_unix?: number; // unix seconds of the last activity (0/undef if none)
   paused?: boolean;
+  schedule_paused?: boolean;
   queued?: boolean;
   active?: boolean;
   in_flight?: number;
@@ -39,6 +42,11 @@ export interface Task {
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
+  run_window_enabled?: boolean;
+  run_window_start_minute?: number;
+  run_window_end_minute?: number;
+  run_window_timezone?: string;
+  run_window_override_until?: string;
 }
 
 export interface TaskCategory {

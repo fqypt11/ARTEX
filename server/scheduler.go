@@ -50,6 +50,7 @@ func (sc *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			sc.s.reconcileTaskRunWindows(time.Now())
 			sc.s.reconcileConcurrency() // 并发上限:有空位就把排队任务补位启动
 			sc.step()
 		}
@@ -304,7 +305,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		}
 		// A failed finding write has no committed finding to report. Keep other
 		// tool-error triggers available for user-defined automation.
-		if e.ToolIsErr && e.Tool == "report_finding" {
+		if e.ToolIsErr && (e.Tool == "report_finding" || e.Tool == "src_report_finding") {
 			continue
 		}
 		errTag := ""
@@ -316,6 +317,13 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		for _, tr := range want {
 			if !containsFold(tr.ToolNames, e.Tool) {
 				continue
+			}
+			if e.Tool == "report_finding" && (tr.AgentKey == "reporter" || tr.AgentKey == "src_reporter") {
+				task := sc.s.m.ResolveTask(strconv.FormatInt(e.TaskID, 10))
+				isSRC := task != nil && task.Mode == db.ModeSRC
+				if (tr.AgentKey == "src_reporter") != isSRC {
+					continue
+				}
 			}
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("工具触发 · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}

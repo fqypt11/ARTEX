@@ -35,7 +35,18 @@ type runInfoKey struct{}
 
 // WithRunInfo attaches run attribution to ctx.
 func WithRunInfo(ctx context.Context, ri RunInfo) context.Context {
-	return context.WithValue(ctx, runInfoKey{}, ri)
+	parent := RunInfoFrom(ctx)
+	if ri.TaskID == 0 {
+		ri.TaskID = parent.TaskID
+		ri.ExplorationID = parent.ExplorationID
+	}
+	ctx = context.WithValue(ctx, runInfoKey{}, ri)
+	if SRCFrom(ctx) == nil && SRCPolicyResolver != nil {
+		if p := SRCPolicyResolver(ri); p != nil {
+			ctx = WithSRCPolicy(ctx, p)
+		}
+	}
+	return ctx
 }
 
 // RunInfoFrom reads the RunInfo (zero value if none attached).

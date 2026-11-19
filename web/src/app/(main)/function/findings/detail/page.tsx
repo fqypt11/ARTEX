@@ -10,6 +10,7 @@ import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
 import { FindingRetestPanel } from "@/components/finding-retest-panel";
+import { SRCFindingEvidence } from "@/components/src-mode-panel";
 import { FindingTrafficPanel } from "@/components/finding-traffic-panel";
 import { Markdown } from "@/components/markdown";
 import { StatusBadge } from "@/components/status-badge";
@@ -187,6 +188,7 @@ function FindingDetailInner() {
                   )}
                 </CardContent>
               </Card>
+              <SRCFindingEvidence findingId={id} />
               <FindingTrafficPanel
                 key={id}
                 findingId={id}

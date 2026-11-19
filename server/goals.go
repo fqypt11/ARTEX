@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -34,6 +35,17 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 		s.seedFirstIntent(t)
 	}
 	s.engine.decInflight(t.ID)
+	open, err := s.taskRunWindowOpen(t, time.Now())
+	if err != nil {
+		log.Printf("[schedule] task %s 时间窗无效: %v", t.ID, err)
+		return
+	}
+	if !open {
+		if _, err := s.pauseTaskForSchedule(t); err != nil {
+			log.Printf("[schedule] task %s 初始等待失败: %v", t.ID, err)
+		}
+		return
+	}
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s 启动失败: %v", t.ID, err)
 	}
@@ -191,6 +203,11 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused bool) (queued
 		}
 		return false, err
 	}
+	if lifecycle.SchedulePaused {
+		// ApplyTaskAdmission extends the deadline by the off-window pause duration.
+		// Discard the cached pre-pause value so the coordinator observes it.
+		s.engine.deadline.Delete(t.ID)
+	}
 	if lifecycle.Status == "timeout" && status == "running" {
 		// ApplyTaskAdmission reset this timed-out run's persisted clock. Clear the
 		// matching Engine gates before either parking it in FIFO or starting work;
@@ -320,6 +337,10 @@ func (s *Server) reconcileConcurrency() {
 		}
 		task := entry.task
 		lifecycle := task.lifecycleSnapshot()
+		windowOpen, err := s.taskRunWindowOpen(task, time.Now())
+		if err != nil || !windowOpen {
+			continue
+		}
 		// Keep FIFO order, but do not consume a concurrency slot for a task
 		// whose explicit chain/global provider is unavailable. It will be retried
 		// after the user configures or resets its LLM chain.
@@ -382,6 +403,11 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		as = s.m.Assets()
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	if t.Mode == db.ModeSRC {
+		text := "按 OWASP Top 10:2025 完成本次有限 SRC 黑盒检查；未覆盖、证据不足与受阻分别说明，冻结清单后处理完已有意图。"
+		_, _ = t.Store.AddNode(db.KindGoal, map[string]any{"text": text}, 0, "open", "system", nil)
+		return []goalSpec{{Text: text}}
+	}
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
 	decomposed := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
