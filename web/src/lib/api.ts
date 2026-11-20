@@ -260,7 +260,7 @@ export const api = {
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
     mode?: "default" | "src";
-    srcConfig?: { allowed_hosts: string[]; max_intents: number; max_requests: number };
+    srcConfig?: { allowed_hosts: string[]; max_intents: number; max_requests: number; secops?: { mcp_server_id: number; service_id: string } };
     runWindowEnabled?: boolean;
     runWindowStartMinute?: number;
     runWindowEndMinute?: number;
@@ -1125,6 +1125,8 @@ export const api = {
 
   // ---- mcp ----
   mcpServers: () => get<{ servers: MCPServer[] }>("/mcp").then((r) => arr(r.servers)),
+  srcSecopsSources: () => get<{ servers: { id: number; name: string }[] }>("/src/secops-sources").then((r) => arr(r.servers)),
+  srcSecopsServices: (serverId: number, query: string) => get<{ services: { service_id: string; name: string; origin: string; project_path: string; endpoint_count: number }[]; total: number }>(`/src/secops-services?server_id=${serverId}&q=${encodeURIComponent(query)}`),
   saveMcpServer: (m: Partial<MCPServer>) => post<{ id: number }>("/mcp", m),
   deleteMcpServer: (id: number) => del<{ deleted: number }>(`/mcp/${id}`),
   mcpTools: (id: number) => get<{ tools: MCPTool[] }>(`/mcp/${id}/tools`).then((r) => arr(r.tools)),

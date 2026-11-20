@@ -1424,6 +1424,14 @@ CREATE TABLE IF NOT EXISTS src_checklist (
     notes TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(task_id, category)
 );
+CREATE TABLE IF NOT EXISTS src_secops_bindings (
+    task_id BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    mcp_server_id BIGINT NOT NULL REFERENCES mcp_servers(id),
+    task_ref TEXT NOT NULL UNIQUE,
+    binding_ref TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    snapshot JSONB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS src_http_evidence (
     id TEXT PRIMARY KEY,
     task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -1438,6 +1446,10 @@ CREATE INDEX IF NOT EXISTS idx_src_http_task ON src_http_evidence(task_id,captur
 ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS tool_call_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS request_bytes BYTEA NOT NULL DEFAULT '';
 ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS response_bytes BYTEA NOT NULL DEFAULT '';
+ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS identity_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS endpoint_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS auth_variant TEXT NOT NULL DEFAULT 'normal';
+ALTER TABLE src_http_evidence ADD COLUMN IF NOT EXISTS request_error TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS src_finding_evidence (
     finding_id BIGINT REFERENCES findings(id) ON DELETE CASCADE,
     evidence_id TEXT REFERENCES src_http_evidence(id) ON DELETE CASCADE,

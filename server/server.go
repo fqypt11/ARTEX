@@ -689,6 +689,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
 	mux.HandleFunc("POST /api/tasks", s.createTask)
+	mux.HandleFunc("GET /api/src/secops-services", s.secopsServicesHTTP)
+	mux.HandleFunc("GET /api/src/secops-sources", s.secopsSourcesHTTP)
 	mux.HandleFunc("GET /api/task-categories", s.pgListTaskCategories)
 	mux.HandleFunc("POST /api/task-categories", s.pgCreateTaskCategory)
 	mux.HandleFunc("PATCH /api/task-categories/{id}", s.pgRenameTaskCategory)
@@ -1535,6 +1537,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "任务级拦截规则无效："+err.Error())
 		return
 	}
+	var secopsBinding *db.SRCSecopsBinding
+	if req.Mode == db.ModeSRC && req.SRCConfig.Secops != nil {
+		secopsBinding, req.SRCConfig, err = s.prepareSecopsSource(r.Context(), req.SRCConfig)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, "SRC 清单桥接未就绪："+err.Error())
+			return
+		}
+	}
 	mode, cfg, timeout, err := db.NormalizeTaskMode(req.Mode, req.SRCConfig, req.TimeoutSeconds, len(sourceIDs), len(req.CompanyIDs))
 	if err != nil {
 		writeErr(w, 400, err.Error())
@@ -1547,7 +1557,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	req.Mode, req.SRCConfig, req.TimeoutSeconds = mode, cfg, timeout
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Mode: req.Mode, SRCConfig: req.SRCConfig,
-		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
+		SecopsBinding: secopsBinding,
+		Name:          strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled:  req.CoverageEnabled,

@@ -3108,8 +3108,25 @@ function CreateTaskSheet({
   const [open, setOpen] = React.useState(false);
   const [mode, setMode] = React.useState<"default" | "src">("default");
   const [srcHosts, setSrcHosts] = React.useState("");
-  const [srcMaxIntents, setSrcMaxIntents] = React.useState("40");
-  const [srcMaxRequests, setSrcMaxRequests] = React.useState("1000");
+  const [srcMaxIntents, setSrcMaxIntents] = React.useState("20");
+  const [srcMaxRequests, setSrcMaxRequests] = React.useState("300");
+  const [srcSourceID, setSrcSourceID] = React.useState("");
+  const [srcServiceID, setSrcServiceID] = React.useState("");
+  const [srcServiceQuery, setSrcServiceQuery] = React.useState("score");
+  const [srcSources, setSrcSources] = React.useState<{id:number; name:string}[]>([]);
+  const [srcServices, setSrcServices] = React.useState<{service_id:string; name:string; origin:string; project_path:string; endpoint_count:number}[]>([]);
+  const [srcServicesBusy, setSrcServicesBusy] = React.useState(false);
+  React.useEffect(() => {
+    if (open && mode === "src") void api.srcSecopsSources().then(setSrcSources).catch(() => setSrcSources([]));
+  }, [open, mode]);
+  async function loadSrcServices() {
+    if (!srcSourceID) return;
+    setSrcServicesBusy(true);
+    setSrcServiceID("");
+    try { const result = await api.srcSecopsServices(Number(srcSourceID), srcServiceQuery); setSrcServices(result.services); }
+    catch (error) { setSrcServices([]); toast.error("secops 服务读取失败：" + (error as Error).message); }
+    finally { setSrcServicesBusy(false); }
+  }
   const [name, setName] = React.useState("");
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
   const [description, setDescription] = React.useState("");
@@ -3174,6 +3191,7 @@ function CreateTaskSheet({
   }
 
   async function createTask() {
+    if (mode === "src" && srcSourceID && !srcServiceID) { toast.error("请查询并选择 secops 微服务"); return; }
     if (!description.trim() || !goal.trim()) {
       toast.error("请填写描述与目标");
       return;
@@ -3203,7 +3221,7 @@ function CreateTaskSheet({
       const heartbeatSec = Math.max(10, Math.floor(Number(heartbeatMin) || 10)) * 60; // 下限 10min，与后端归一一致
       await api.createTask({
         mode,
-        srcConfig: mode === "src" ? { allowed_hosts: srcHosts.split(/[\s,，]+/).filter(Boolean), max_intents: Number(srcMaxIntents), max_requests: Number(srcMaxRequests) } : undefined,
+        srcConfig: mode === "src" ? { allowed_hosts: srcHosts.split(/[\s,，]+/).filter(Boolean), max_intents: Number(srcMaxIntents), max_requests: Number(srcMaxRequests), ...(srcSourceID ? {secops:{mcp_server_id:Number(srcSourceID),service_id:srcServiceID}} : {}) } : undefined,
         name: name.trim(),
         categoryId: categoryID,
         description: description.trim(),
@@ -3276,6 +3294,20 @@ function CreateTaskSheet({
               <Label htmlFor="task-mode">任务模式</Label>
               <select id="task-mode" className="h-9 rounded-md border bg-background px-3 text-sm" value={mode} onChange={(e) => setMode(e.target.value as "default" | "src")}><option value="default">默认模式（保留原有流程）</option><option value="src">SRC 模式（黑盒、有限检查、自动留证）</option></select>
               {mode === "src" && <div className="grid gap-3 rounded-md border p-3">
+                <Label htmlFor="src-secops-source">接口与认证来源（可选）</Label>
+                <select id="src-secops-source" className="h-9 rounded-md border bg-background px-3 text-sm" value={srcSourceID} onChange={(event) => {setSrcSourceID(event.target.value);setSrcServiceID("");setSrcServices([]);}}>
+                  <option value="">手工指定公开入口</option>
+                  {srcSources.map(source => <option key={source.id} value={source.id}>{source.name} · 固定接口清单与受控身份</option>)}
+                </select>
+                {srcSourceID && <>
+                  <Label htmlFor="src-service-query">查找微服务</Label>
+                  <div className="flex gap-2"><Input id="src-service-query" value={srcServiceQuery} onChange={event => setSrcServiceQuery(event.target.value)} placeholder="score" /><Button type="button" variant="outline" disabled={srcServicesBusy} onClick={() => void loadSrcServices()}>{srcServicesBusy ? "读取中…" : "查询微服务"}</Button></div>
+                  <Label htmlFor="src-secops-service">微服务（test 环境）</Label>
+                  <select id="src-secops-service" className="h-9 rounded-md border bg-background px-3 text-sm" value={srcServiceID} onChange={event => {setSrcServiceID(event.target.value);const service=srcServices.find(item=>item.service_id===event.target.value);if(service)setSrcHosts(new URL(service.origin).host);}}>
+                    <option value="">请选择已查询的微服务</option>{srcServices.map(service=><option key={service.service_id} value={service.service_id}>{service.name} · /{service.project_path}/ · {service.endpoint_count} 接口</option>)}
+                  </select>
+                  <p className="text-sm text-muted-foreground">创建前导入固定清单并校验后端桥接。只执行清单内只读接口；匿名与登录身份由受控执行器隔离，凭据不进入模型。</p>
+                </>}
                 <p className="text-sm text-muted-foreground">使用独立 SRC Agent；不读取本机源码、不继承其他任务或企业资产。未填写时限时默认 90 分钟。仅开放受控 HTTP 与任务证据工具，通用 Shell 和任意脚本执行关闭。</p>
                 <Label htmlFor="src-hosts">授权主机（每行一个，自定义端口请保留）</Label>
                 <Textarea id="src-hosts" placeholder="127.0.0.1:8888" value={srcHosts} onChange={(e) => setSrcHosts(e.target.value)} />

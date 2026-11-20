@@ -6,7 +6,7 @@ export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 
 export interface Task {
   mode?: "default" | "src";
-  src_config?: { allowed_hosts: string[]; max_intents: number; max_requests: number };
+  src_config?: { allowed_hosts: string[]; allowed_origins?: string[]; path_prefixes?: string[]; max_intents: number; max_requests: number; secops?: { mcp_server_id: number; service_id: string; manifest_id?: string } };
   id: string;
   name?: string; // 可选任务名称;空/缺省=未命名,展示时回退到描述
   category_id?: number;

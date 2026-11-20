@@ -14,9 +14,12 @@ const ModeDefault = "default"
 const ModeSRC = "src"
 
 type SRCConfig struct {
-	AllowedHosts []string `json:"allowed_hosts"`
-	MaxIntents   int      `json:"max_intents"`
-	MaxRequests  int      `json:"max_requests"`
+	AllowedHosts   []string         `json:"allowed_hosts"`
+	AllowedOrigins []string         `json:"allowed_origins,omitempty"`
+	PathPrefixes   []string         `json:"path_prefixes,omitempty"`
+	Secops         *SRCSecopsSource `json:"secops,omitempty"`
+	MaxIntents     int              `json:"max_intents"`
+	MaxRequests    int              `json:"max_requests"`
 }
 
 func NormalizeTaskMode(mode string, cfg SRCConfig, timeout int, sources, companies int) (string, SRCConfig, int, error) {
@@ -58,6 +61,24 @@ func NormalizeTaskMode(mode string, cfg SRCConfig, timeout int, sources, compani
 		}
 	}
 	cfg.AllowedHosts = hosts
+	if cfg.Secops != nil && (cfg.Secops.MCPServerID <= 0 || !SRCIdentifier(cfg.Secops.ServiceID)) {
+		return "", cfg, timeout, errors.New("secops 来源需要有效 MCP 服务和微服务 ID")
+	}
+	for _, origin := range cfg.AllowedOrigins {
+		u, e := url.Parse(origin)
+		if e != nil || u.User != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return "", cfg, timeout, errors.New("SRC origin 必须是明确 HTTP(S) 根地址")
+		}
+		if !seen[strings.ToLower(u.Host)] {
+			return "", cfg, timeout, errors.New("SRC origin 超出授权主机")
+		}
+	}
+	for _, prefix := range cfg.PathPrefixes {
+		clean, ok := SRCCanonicalPath(prefix)
+		if !ok || clean != prefix || !strings.HasPrefix(prefix, "/") || !strings.HasSuffix(prefix, "/") {
+			return "", cfg, timeout, errors.New("SRC 路径前缀必须是规范的 /path/ 形式")
+		}
+	}
 	if cfg.MaxIntents == 0 {
 		cfg.MaxIntents = 40
 	}
@@ -78,8 +99,34 @@ func NormalizeTaskMode(mode string, cfg SRCConfig, timeout int, sources, compani
 
 func (c SRCConfig) Allows(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.Fragment != "" || strings.ContainsAny(raw, "\\\r\n\x00") {
 		return false
+	}
+	if len(c.AllowedOrigins) > 0 {
+		matched := false
+		for _, origin := range c.AllowedOrigins {
+			if u.Scheme+"://"+strings.ToLower(u.Host) == origin {
+				matched = true
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	p, ok := SRCCanonicalPath(u.EscapedPath())
+	if !ok {
+		return false
+	}
+	if len(c.PathPrefixes) > 0 {
+		matched := false
+		for _, prefix := range c.PathPrefixes {
+			if strings.HasPrefix(p, prefix) || p == strings.TrimSuffix(prefix, "/") {
+				matched = true
+			}
+		}
+		if !matched {
+			return false
+		}
 	}
 	h := strings.ToLower(u.Host)
 	for _, allow := range c.AllowedHosts {
@@ -174,11 +221,15 @@ type SRCEvidence struct {
 	RequestHash  string `json:"request_hash"`
 	ResponseHash string `json:"response_hash"`
 	Truncated    bool   `json:"truncated"`
+	IdentityRef  string `json:"identity_ref"`
+	EndpointID   string `json:"endpoint_id"`
+	AuthVariant  string `json:"auth_variant"`
+	RequestError string `json:"request_error,omitempty"`
 }
 
 func (d *DB) SRCGetEvidence(ctx context.Context, taskID int64, id string) (*SRCEvidence, error) {
 	e := &SRCEvidence{}
-	err := d.QueryRowContext(ctx, `SELECT id,task_id,intent_id,url,method,status,captured_at::text,request,response,request_hash,response_hash,truncated FROM src_http_evidence WHERE task_id=$1 AND id=$2`, taskID, id).Scan(&e.ID, &e.TaskID, &e.IntentID, &e.URL, &e.Method, &e.Status, &e.CapturedAt, &e.Request, &e.Response, &e.RequestHash, &e.ResponseHash, &e.Truncated)
+	err := d.QueryRowContext(ctx, `SELECT id,task_id,intent_id,url,method,status,captured_at::text,request,response,request_hash,response_hash,truncated,identity_ref,endpoint_id,auth_variant,request_error FROM src_http_evidence WHERE task_id=$1 AND id=$2`, taskID, id).Scan(&e.ID, &e.TaskID, &e.IntentID, &e.URL, &e.Method, &e.Status, &e.CapturedAt, &e.Request, &e.Response, &e.RequestHash, &e.ResponseHash, &e.Truncated, &e.IdentityRef, &e.EndpointID, &e.AuthVariant, &e.RequestError)
 	return e, err
 }
 

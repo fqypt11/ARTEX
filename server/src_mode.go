@@ -125,10 +125,10 @@ func (s *Server) seedSRCMode() {
 	agent.SRCScopeTool = func(tool actool.CoreTool, id int64) actool.CoreTool {
 		return srcScopedTool{CoreTool: tool, taskID: id, pg: pg}
 	}
-	if flag, _, _ := pg.GetSetting("src_tools_seed_v1"); flag != "true" {
+	if flag, _, _ := pg.GetSetting("src_tools_seed_v2"); flag != "true" {
 		ok := true
 		for _, key := range []string{"src_planner", "src_worker", "src_reporter"} {
-			for _, tool := range s.srcTools(context.Background(), key, &agent.SRCPolicy{TaskID: 1}) {
+			for _, tool := range s.srcTools(context.Background(), key, &agent.SRCPolicy{TaskID: 1, Config: db.SRCConfig{Secops: &db.SRCSecopsSource{}}}) {
 				schema, _ := json.Marshal(tool.InputSchema())
 				bindings, _ := json.Marshal([]string{key})
 				if err := pg.SeedTool(tool.Name(), tool.Description(), schema, bindings); err != nil {
@@ -139,7 +139,7 @@ func (s *Server) seedSRCMode() {
 			}
 		}
 		if ok {
-			_ = pg.SetSetting("src_tools_seed_v1", "true")
+			_ = pg.SetSetting("src_tools_seed_v2", "true")
 		}
 	}
 }
@@ -175,8 +175,8 @@ func (s *Server) srcTools(ctx context.Context, key string, p *agent.SRCPolicy) [
 				return actool.Errorf("当前任务无此证据"), nil
 			}
 			request, response := e.Request, e.Response
-			e.Request = srcSlice(request, a.Offset)
-			e.Response = srcSlice(response, a.Offset)
+			e.Request = srcSlice(srcRedact(request), a.Offset)
+			e.Response = srcSlice(srcRedact(response), a.Offset)
 			return jsonResult(map[string]any{"evidence": e, "offset": a.Offset, "request_bytes": len(request), "response_bytes": len(response), "page_bytes": 16000, "source": "http_client_record"})
 		}),
 		roTool("src_finding_evidence", "读取本任务漏洞绑定的真实 evidence_id，finding_id 为独立漏洞记录 ID", objSchema(map[string]any{"finding_id": strParam("独立漏洞 ID")}, "finding_id"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
@@ -246,6 +246,9 @@ func (s *Server) srcTools(ctx context.Context, key string, p *agent.SRCPolicy) [
 			return actool.Text("SRC 简报已保存"), nil
 		}))
 	}
+	if (key == "src_worker" || key == "src_planner" || key == "mainagent") && p.Config.Secops != nil {
+		tools = append(tools, s.srcSecopsTools(p)...)
+	}
 	return tools
 }
 
@@ -264,12 +267,8 @@ func srcSlice(s string, offset int) string {
 }
 
 func (s *Server) srcHTTPTool(p *agent.SRCPolicy, ri agent.RunInfo) actool.CoreTool {
-	return wrTool("src_http_request", "对明确授权主机发送一次 HTTP 请求并自动留证。不自动跟随重定向；禁止其他网络出口。max_response_bytes 可调至 8MB，默认 2MB，超出时明确标记截断。", objSchema(map[string]any{"url": strParam("完整授权 URL"), "method": strParam("HTTP 方法，默认 GET"), "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "body": strParam("请求正文"), "max_response_bytes": map[string]any{"type": "integer"}}, "url"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
-		var a struct {
-			URL, Method, Body string
-			Headers           map[string]string
-			MaxResponseBytes  int64 `json:"max_response_bytes"`
-		}
+	return wrTool("src_http_request", "对本任务授权范围发送一次 HTTP 请求并自动留证。secops 任务必须传 endpoint_id；identity_ref 默认为 anonymous，可用身份由 src_list_endpoints 返回，认证信息由后端注入。auth_variant 支持 normal/missing/malformed/invalid_signature。禁止手工提供登录凭据，不自动跟随重定向。", objSchema(map[string]any{"url": strParam("完整授权 URL"), "method": strParam("HTTP 方法，默认 GET"), "headers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "body": strParam("请求正文"), "max_response_bytes": map[string]any{"type": "integer"}, "endpoint_id": strParam("secops 清单接口 ID"), "identity_ref": strParam("anonymous 或本任务账户引用"), "auth_variant": map[string]any{"type": "string", "enum": []string{"normal", "missing", "malformed", "invalid_signature"}}}, "url"), func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+		var a srcHTTPArgs
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
@@ -300,6 +299,9 @@ func (s *Server) srcHTTPTool(p *agent.SRCPolicy, ri agent.RunInfo) actool.CoreTo
 			a.Method = "GET"
 		}
 		a.Method = strings.ToUpper(a.Method)
+		if err := s.srcAuthorize(ctx, p, &a); err != nil {
+			return actool.Errorf("请求未执行：" + err.Error()), nil
+		}
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, a.Method, a.URL, strings.NewReader(a.Body))
@@ -322,12 +324,28 @@ func (s *Server) srcHTTPTool(p *agent.SRCPolicy, ri agent.RunInfo) actool.CoreTo
 		if err = s.m.pg.SRCReserveRequest(ctx, p.TaskID); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
+		id := uuid.NewString()
+		clean := func(b []byte) string {
+			return strings.ToValidUTF8(strings.ReplaceAll(string(b), "\x00", "\\x00"), "�")
+		}
+		if _, err = s.m.pg.ExecContext(ctx, `INSERT INTO src_http_evidence(id,task_id,intent_id,url,method,status,request,response,request_hash,response_hash,request_bytes,tool_call_id,identity_ref,endpoint_id,auth_variant,request_error) VALUES($1,$2,$3,$4,$5,0,$6,'',$7,'',$8,$9,$10,$11,$12,'pending')`, id, p.TaskID, ri.IntentID, a.URL, a.Method, clean(dump), srcHash(dump), dump, srcCallID(ctx), a.IdentityRef, a.EndpointID, a.AuthVariant); err != nil {
+			return actool.Errorf("留证初始化失败，请求未执行"), nil
+		}
+		failure := func(reason string) (actool.Result, error) {
+			saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer saveCancel()
+			_, saveErr := s.m.pg.ExecContext(saveCtx, `UPDATE src_http_evidence SET request_error=$2 WHERE id=$1`, id, reason)
+			if saveErr != nil {
+				reason += "；失败状态保存失败"
+			}
+			return jsonResult(map[string]any{"evidence_id": id, "request_error": reason, "status": 0, "identity_ref": a.IdentityRef, "endpoint_id": a.EndpointID, "source": "http_client_record", "note": "请求未取得完整响应，不能据此确认漏洞"})
+		}
 		tr := &http.Transport{Proxy: nil, DisableCompression: true, ForceAttemptHTTP2: false, MaxResponseHeaderBytes: 1 << 20}
 		defer tr.CloseIdleConnections()
 		client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		resp, err := client.Do(req)
 		if err != nil {
-			return actool.Errorf("请求已计入预算，但未取得完整响应：" + err.Error()), nil
+			return failure("network_error")
 		}
 		defer resp.Body.Close()
 		limit := a.MaxResponseBytes
@@ -339,7 +357,7 @@ func (s *Server) srcHTTPTool(p *agent.SRCPolicy, ri agent.RunInfo) actool.CoreTo
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil {
-			return actool.Errorf("响应读取失败，不能据此确认漏洞：" + err.Error()), nil
+			return failure("response_read_error")
 		}
 		truncated := int64(len(body)) > limit
 		if truncated {
@@ -348,17 +366,15 @@ func (s *Server) srcHTTPTool(p *agent.SRCPolicy, ri agent.RunInfo) actool.CoreTo
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		response, err := httputil.DumpResponse(resp, true)
 		if err != nil {
-			return actool.Errorf(err.Error()), nil
+			return failure("response_capture_error")
 		}
-		id := uuid.NewString()
-		clean := func(b []byte) string {
-			return strings.ToValidUTF8(strings.ReplaceAll(string(b), "\x00", "\\x00"), "�")
-		}
-		_, err = s.m.pg.ExecContext(ctx, `INSERT INTO src_http_evidence(id,task_id,intent_id,url,method,status,request,response,request_hash,response_hash,truncated,request_bytes,response_bytes,tool_call_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`, id, p.TaskID, ri.IntentID, a.URL, a.Method, resp.StatusCode, clean(dump), clean(response), srcHash(dump), srcHash(response), truncated, dump, response, srcCallID(ctx))
+		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer saveCancel()
+		_, err = s.m.pg.ExecContext(saveCtx, `UPDATE src_http_evidence SET status=$2,response=$3,response_hash=$4,truncated=$5,response_bytes=$6,request_error='' WHERE id=$1`, id, resp.StatusCode, clean(response), srcHash(response), truncated, response)
 		if err != nil {
 			return actool.Errorf("请求已执行但留证失败，请勿宣称已保存证据：" + err.Error()), nil
 		}
-		return jsonResult(map[string]any{"evidence_id": id, "status": resp.StatusCode, "response": srcSlice(clean(response), 0), "response_bytes": len(response), "truncated": truncated, "source": "http_client_record", "note": "HTTP 客户端请求响应记录；HTTP/1.1 文本展示，非网络原始字节抓包；二进制预览可能经过字符替换"})
+		return jsonResult(map[string]any{"evidence_id": id, "status": resp.StatusCode, "response": srcSlice(srcRedact(clean(response)), 0), "response_bytes": len(response), "truncated": truncated, "identity_ref": a.IdentityRef, "endpoint_id": a.EndpointID, "auth_variant": a.AuthVariant, "source": "http_client_record", "note": "HTTP 客户端请求响应记录；模型输出已脱敏，完整报文保留在证据面板"})
 	})
 }
 
@@ -406,7 +422,7 @@ func (s *Server) srcFindingTool(p *agent.SRCPolicy, ri agent.RunInfo) actool.Cor
 				return actool.Errorf("验证不足：需要真实对照与证明，且不能仅凭错误响应确认漏洞"), nil
 			}
 			for _, e := range ev {
-				if e.Truncated {
+				if e.Truncated || e.Status == 0 || e.RequestError != "" {
 					return actool.Errorf("截断证据不能作为完整验证依据"), nil
 				}
 			}

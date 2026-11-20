@@ -156,6 +156,7 @@ func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSe
 type TaskCreateOptions struct {
 	Mode                 string
 	SRCConfig            SRCConfig
+	SecopsBinding        *SRCSecopsBinding
 	Name                 string // 可选任务名称;空=未命名
 	CategoryID           *int64
 	SourceTaskIDs        []int64
@@ -280,6 +281,19 @@ RETURNING id, status, paused, schedule_paused, queue_mode, created_at`,
 		return nil, err
 	}
 	if opts.Mode == ModeSRC {
+		if opts.SRCConfig.Secops != nil {
+			b := opts.SecopsBinding
+			if b == nil || b.ServerID != opts.SRCConfig.Secops.MCPServerID || b.Snapshot.Service.ID != opts.SRCConfig.Secops.ServiceID {
+				return nil, errors.New("SRC secops 清单桥接未就绪，任务未创建")
+			}
+			raw, err := json.Marshal(b.Snapshot)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = tx.Exec(`INSERT INTO src_secops_bindings(task_id,mcp_server_id,task_ref,binding_ref,expires_at,snapshot) VALUES($1,$2,$3,$4,$5,$6)`, t.ID, b.ServerID, b.TaskRef, b.BindingRef, b.ExpiresAt, raw); err != nil {
+				return nil, err
+			}
+		}
 		if _, err := tx.Exec(`INSERT INTO src_task_state(task_id) VALUES($1)`, t.ID); err != nil {
 			return nil, err
 		}
