@@ -44,11 +44,11 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               <Link prefetch={false} href="/function/tasks">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
-                  src="/sigen-dast-mark.svg"
+                  src="/sigen-dast-logo.png"
                   alt={APP_CONFIG.name}
                   width={32}
                   height={32}
-                  className="size-8 shrink-0"
+                  className="size-8 shrink-0 object-contain"
                 />
                 <span className="font-semibold text-base">{APP_CONFIG.name}</span>
               </Link>

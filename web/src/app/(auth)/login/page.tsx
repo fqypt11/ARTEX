@@ -95,7 +95,7 @@ export default function LoginPage() {
           <div className="absolute size-60 rounded-full border border-primary-foreground/15" />
           <div className="absolute size-40 rounded-full border border-primary-foreground/20" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/sigen-dast-mark.svg" alt="Sigen DAST" width={144} height={144} className="relative" />
+          <img src="/sigen-dast-logo.png" alt="Sigen DAST" width={144} height={144} className="relative object-contain" />
           <span className="absolute top-full mt-6 whitespace-nowrap font-semibold text-3xl tracking-tight text-primary-foreground">
             Sigen DAST
           </span>
