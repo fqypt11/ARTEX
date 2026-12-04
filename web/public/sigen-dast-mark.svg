@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>Sigen DAST</title>
+  <rect width="64" height="64" rx="14" fill="#12352D"/>
+  <path d="M32 10 49 17v13l-4 12-13 11-13-11-4-12V17L32 10Z" stroke="#BBEF83" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M40 23H29l-4 5 5 4h7l3 4-4 5H25" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

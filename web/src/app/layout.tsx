@@ -15,6 +15,11 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: APP_CONFIG.meta.title,
   description: APP_CONFIG.meta.description,
+  icons: {
+    icon: { url: "/sigen-dast-mark.svg", type: "image/svg+xml" },
+    shortcut: "/sigen-dast.ico",
+    apple: "/sigen-dast-apple.png",
+  },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
