@@ -283,16 +283,20 @@ func (s *Server) checkSessionCSRF(w http.ResponseWriter, r *http.Request, p *aut
 }
 func (s *Server) authMe(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	publicOrigin := ""
+	if s.ssoEnabled() {
+		publicOrigin = s.sso.cfg.PublicOrigin
+	}
 	p, err := s.principal(r)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
 	if p == nil {
-		writeJSON(w, 200, map[string]any{"authenticated": false, "sso_enabled": s.ssoEnabled()})
+		writeJSON(w, 200, map[string]any{"authenticated": false, "sso_enabled": s.ssoEnabled(), "public_origin": publicOrigin})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"authenticated": true, "sso_enabled": s.ssoEnabled(), "user": p.User, "csrf_token": p.CSRF, "auth_type": map[bool]string{true: "sso", false: "local"}[p.Session]})
+	writeJSON(w, 200, map[string]any{"authenticated": true, "sso_enabled": s.ssoEnabled(), "public_origin": publicOrigin, "user": p.User, "csrf_token": p.CSRF, "auth_type": map[bool]string{true: "sso", false: "local"}[p.Session]})
 }
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 	p, err := s.principal(r)

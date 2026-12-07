@@ -24,7 +24,7 @@ export default function UsersPage() {
     finally { setBusy(false); }
   }
   return <div className="space-y-6 p-6">
-    <div><h1 className="text-2xl font-semibold">用户与角色</h1><p className="mt-2 text-muted-foreground">公司 SSO 用户首次登录后自动出现，默认 developer。管理员可访问全部页面；developer 仅可通过分享链接查看单个漏洞和发起复测。现有 ARTEX 本地账号保留管理员权限。</p></div>
+    <div><h1 className="text-2xl font-semibold">用户与角色</h1><p className="mt-2 text-muted-foreground">公司 SSO 用户首次登录后自动出现，默认 developer。管理员可访问全部页面；developer 仅可通过分享链接查看单个漏洞和发起复测。现有本地账号保留管理员权限。</p></div>
     <Card><CardHeader className="flex-row items-center justify-between"><CardTitle>SSO 用户</CardTitle><Button variant="outline" onClick={load}>刷新</Button></CardHeader>
       <CardContent className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b"><th className="p-3">用户</th><th className="p-3">身份</th><th className="p-3">当前角色</th><th className="p-3">授权配置</th></tr></thead>
         <tbody>{users.map((user) => <tr key={user.id} className="border-b"><td className="p-3"><p>{user.name || user.username}</p><p className="text-muted-foreground">{user.email}</p></td><td className="max-w-xs break-all p-3 text-muted-foreground"><p>{user.issuer}</p><p>{user.subject}</p></td><td className="p-3">{user.role}</td><td className="p-3"><select aria-label={`设置 ${user.username} 的角色`} className="rounded-md border bg-background p-2" value={user.role_override ?? ""} disabled={busy} onChange={(e) => changeRole(user, e.target.value)}><option value="">跟随 SSO 配置（默认 developer）</option><option value="developer">developer · 受限漏洞入口</option><option value="admin">admin · 全部页面</option><option value="disabled">停用</option></select></td></tr>)}</tbody>

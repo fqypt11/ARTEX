@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api } from "@/lib/api";
+import { auth } from "@/lib/auth";
 import type { FindingShare } from "@/lib/types";
 
 export function FindingShareDialog({ findingId }: { findingId: string }) {
@@ -36,8 +37,12 @@ export function FindingShareDialog({ findingId }: { findingId: string }) {
 
   React.useEffect(() => {
     if (!open) return;
-    setPublicOrigin((current) => current || window.location.origin);
     let cancelled = false;
+    auth.session().then((session) => {
+      if (!cancelled) setPublicOrigin((current) => current || session.public_origin || window.location.origin);
+    }).catch(() => {
+      if (!cancelled) setPublicOrigin((current) => current || window.location.origin);
+    });
     setError("");
     api
       .findingShares(findingId)
@@ -72,7 +77,7 @@ export function FindingShareDialog({ findingId }: { findingId: string }) {
           throw new Error("invalid origin");
         }
       } catch {
-        throw new Error("请输入研发能够访问的平台地址，例如 https://artex.example.com");
+        throw new Error("请输入研发能够访问的平台地址，例如 https://sec-dast.sigenergy.com");
       }
       const result = await api.createFindingShare(findingId, Number(days));
       setLink(new URL(result.path, origin.origin).toString());
@@ -116,7 +121,7 @@ export function FindingShareDialog({ findingId }: { findingId: string }) {
         <DialogHeader>
           <DialogTitle>分享漏洞 #{findingId}</DialogTitle>
           <DialogDescription>
-            持有链接的人可免登录查看本漏洞的摘要、证据和报告，发起复测并查看结果。处理状态由管理端维护。
+            研发人员按平台登录要求，使用有效分享链接查看本漏洞的摘要、证据和报告，发起复测并查看结果。处理状态由管理端维护。
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2">
@@ -126,7 +131,7 @@ export function FindingShareDialog({ findingId }: { findingId: string }) {
             value={publicOrigin}
             disabled={busy}
             onChange={(event) => setPublicOrigin(event.target.value)}
-            placeholder="https://artex.example.com"
+            placeholder="https://sec-dast.sigenergy.com"
           />
           <p className="text-muted-foreground text-xs">
             其他电脑无法通过 127.0.0.1 访问本机，请填写研发能够访问的域名或服务器地址。

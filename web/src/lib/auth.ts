@@ -6,6 +6,7 @@ const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 天（秒）
 export interface AuthSession {
   authenticated: boolean;
   sso_enabled: boolean;
+  public_origin?: string;
   auth_type?: "sso" | "local";
   csrf_token?: string;
   user?: { id: number; username: string; name: string; email: string; role: "admin" | "developer" | "disabled" };
