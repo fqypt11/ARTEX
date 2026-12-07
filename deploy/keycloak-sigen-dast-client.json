@@ -1,0 +1,17 @@
+{
+  "clientId": "sigen-dast",
+  "name": "Sigen DAST",
+  "enabled": true,
+  "protocol": "openid-connect",
+  "publicClient": true,
+  "standardFlowEnabled": true,
+  "implicitFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": false,
+  "rootUrl": "https://sec-dast.sigenergy.com",
+  "baseUrl": "https://sec-dast.sigenergy.com/",
+  "redirectUris": ["https://sec-dast.sigenergy.com/api/auth/oidc/callback"],
+  "webOrigins": [],
+  "defaultClientScopes": ["profile", "email"],
+  "attributes": {"pkce.code.challenge.method": "S256"}
+}

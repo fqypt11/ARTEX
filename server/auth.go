@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"log"
@@ -120,20 +121,27 @@ func extractToken(r *http.Request) string {
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" {
+		if p == "/api/auth/status" || p == "/api/auth/init" || p == "/api/auth/login" || p == "/api/auth/me" || p == "/api/auth/logout" || p == "/api/auth/oidc/login" || p == "/api/auth/oidc/callback" || p == "/api/health" {
 			h.ServeHTTP(w, r)
 			return
 		}
-		tok := extractToken(r)
-		if tok == "" {
+		principal, err := s.principal(r)
+		if err != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if principal == nil {
 			writeErr(w, 401, "未授权")
 			return
 		}
-		if !verifyJWT(tok, s.jwtKey) {
-			writeErr(w, 401, "token 无效或已过期")
+		if principal.User.Role != "admin" {
+			writeErr(w, 403, "当前角色只能访问授权的漏洞分享入口")
 			return
 		}
-		h.ServeHTTP(w, r)
+		if !s.checkSessionCSRF(w, r, principal) {
+			return
+		}
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalContextKey{}, principal)))
 	})
 }
 
@@ -151,11 +159,15 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"initialized": hash != ""})
+	writeJSON(w, 200, map[string]any{"initialized": hash != "", "sso_enabled": s.ssoEnabled()})
 }
 
 // POST /api/auth/init — sets the password for the first time; rejected if already set.
 func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
+	if s.ssoEnabled() {
+		writeErr(w, http.StatusForbidden, "SSO 已启用，请使用公司账号登录或联系管理员")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return

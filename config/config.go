@@ -28,6 +28,7 @@ type Database struct {
 type Config struct {
 	Database Database `json:"database"`
 	SkillDir string   `json:"skill_dir"`
+	SSO      SSO      `json:"sso"`
 }
 
 // BaseDir is the directory that anchors all runtime artifacts (config.json and

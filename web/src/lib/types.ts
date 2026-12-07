@@ -733,6 +733,15 @@ export interface FindingRetest {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  auto_update_status?: boolean;
+}
+
+export interface FindingShare {
+  id: number;
+  finding_id: number;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
 }
 
 export interface Conversation {

@@ -59,6 +59,10 @@ func (s *Server) listFindingRetests(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
+	s.startFindingRetestWithShare(w, r, nil)
+}
+
+func (s *Server) startFindingRetestWithShare(w http.ResponseWriter, r *http.Request, share *db.FindingShare) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -71,7 +75,7 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Notes string `json:"notes"`
 	}
-	if !decodeConversationRequest(w, r, &req) {
+	if share == nil && !decodeConversationRequest(w, r, &req) {
 		return
 	}
 	req.Notes = strings.TrimSpace(req.Notes)
@@ -94,6 +98,10 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if a == nil || !a.Enabled {
+		if share != nil {
+			writeErr(w, 409, "复测服务尚未就绪，请联系平台管理员")
+			return
+		}
 		writeErr(w, 409, "漏洞复测 Agent 不存在或未启用，请在 Agent 管理中配置 retester")
 		return
 	}
@@ -104,11 +112,19 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if t == nil || !t.Enabled || !slices.Contains(t.Agents, a.Key) {
+			if share != nil {
+				writeErr(w, 409, "复测服务尚未就绪，请联系平台管理员")
+				return
+			}
 			writeErr(w, 409, "请为复测 Agent 启用并绑定工具："+key)
 			return
 		}
 	}
 	if s.resolveChatAgent(&db.Conversation{AgentKey: a.Key}) == nil {
+		if share != nil {
+			writeErr(w, 503, "复测服务暂时不可用，请联系平台管理员")
+			return
+		}
 		writeErr(w, 503, s.chatUnavailableReason())
 		return
 	}
@@ -116,7 +132,23 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, "服务正在停止")
 		return
 	}
-	retest, conv, created, err := pg.CreateFindingRetest(r.Context(), id, req.Notes)
+	var retest *db.FindingRetest
+	var conv *db.Conversation
+	var created bool
+	if share == nil {
+		retest, conv, created, err = pg.CreateFindingRetest(r.Context(), id, req.Notes)
+	} else {
+		retest, conv, created, err = pg.CreateSharedFindingRetest(r.Context(), id, share.ID)
+	}
+	if errors.Is(err, db.ErrFindingShareUnavailable) {
+		writeErr(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if errors.Is(err, db.ErrSharedRetestCooldown) {
+		w.Header().Set("Retry-After", "60")
+		writeErr(w, http.StatusTooManyRequests, err.Error())
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 404, "finding not found")
 		return
@@ -135,6 +167,9 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 	code := http.StatusOK
 	if created {
 		code = http.StatusAccepted
+	}
+	if share != nil {
+		retest = sharedRetest(retest)
 	}
 	writeJSON(w, code, map[string]any{"retest": retest, "created": created})
 }
@@ -167,7 +202,7 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
-		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。",
+		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。仅当 auto_update_status 为 true 且会话成功结束、结论为 fixed 时，系统自动将状态改为已修复；研发分享入口复测仅记录结果，由管理员维护状态。必须提供实际检查证据，无法确认时写明阻塞原因。",
 			objSchema(map[string]any{
 				"verdict":  map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
 				"summary":  strParam("本次复测结论摘要"),

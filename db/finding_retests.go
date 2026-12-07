@@ -30,9 +30,10 @@ type FindingRetest struct {
 	CreatedAt      time.Time       `json:"created_at"`
 	StartedAt      *time.Time      `json:"started_at"`
 	FinishedAt     *time.Time      `json:"finished_at"`
+	ApplyStatus    bool            `json:"auto_update_status"`
 }
 
-const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, error, created_at, started_at, finished_at`
+const retestCols = `id, finding_id, conversation_id, status, verdict, notes, summary, evidence, error, created_at, started_at, finished_at, apply_status`
 
 // ActiveFindingRetest is the small status payload polled by the findings list.
 // Finding IDs use the same string representation as the findings API.
@@ -64,7 +65,7 @@ func (d *DB) ListActiveFindingRetests(ctx context.Context) ([]ActiveFindingRetes
 func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 	r := &FindingRetest{}
 	err := row.Scan(&r.ID, &r.FindingID, &r.ConversationID, &r.Status, &r.Verdict, &r.Notes,
-		&r.Summary, &r.Evidence, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
+		&r.Summary, &r.Evidence, &r.Error, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.ApplyStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -75,6 +76,16 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
 func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
+	return d.createFindingRetest(ctx, findingID, notes, nil)
+}
+
+// Shared requests only start the existing targeted test. They cannot supply agent
+// instructions, choose a target, or cause an automatic triage update.
+func (d *DB) CreateSharedFindingRetest(ctx context.Context, findingID, shareID int64) (*FindingRetest, *Conversation, bool, error) {
+	return d.createFindingRetest(ctx, findingID, "", &shareID)
+}
+
+func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes string, shareID *int64) (*FindingRetest, *Conversation, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
@@ -90,12 +101,32 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	if err != nil {
 		return nil, nil, false, err
 	}
+	if shareID != nil {
+		var allowed bool
+		err = tx.QueryRowContext(ctx, `SELECT true FROM finding_shares WHERE id=$1 AND finding_id=$2
+		AND revoked_at IS NULL AND expires_at>now() FOR SHARE`, *shareID, findingID).Scan(&allowed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, false, ErrFindingShareUnavailable
+		}
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
 	r, err := scanRetest(tx.QueryRowContext(ctx, `SELECT `+retestCols+` FROM finding_retests WHERE finding_id=$1 AND status IN ('pending','running')`, findingID))
 	if err != nil {
 		return nil, nil, false, err
 	}
 	if r != nil {
 		return r, nil, false, nil
+	}
+	if shareID != nil {
+		var recent bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM finding_retests WHERE finding_id=$1 AND created_at>now()-interval '1 minute')`, findingID).Scan(&recent); err != nil {
+			return nil, nil, false, err
+		}
+		if recent {
+			return nil, nil, false, ErrSharedRetestCooldown
+		}
 	}
 	// Keep the title within the same limit as ordinary conversations.
 	if runes := []rune(title); len(runes) > 100 {
@@ -106,8 +137,8 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	if err != nil {
 		return nil, nil, false, err
 	}
-	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot) VALUES ($1,$2,$3,$4) RETURNING `+retestCols,
-		findingID, c.ID, strings.TrimSpace(notes), snapshot))
+	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot,apply_status,share_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+retestCols,
+		findingID, c.ID, strings.TrimSpace(notes), snapshot, shareID == nil, shareID))
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -125,6 +156,9 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 
 func (r *FindingRetest) InitialMessage() string {
 	msg := fmt.Sprintf("请复测漏洞 #%d。先调用 get_finding_retest_context 读取本会话关联的原始证据与约束，再执行针对性验证，最后调用 record_finding_retest_result 保存结论。", r.FindingID)
+	if !r.ApplyStatus {
+		msg += "\n本次由研发分享入口发起，仅保存复测结论与证据，漏洞处置状态由管理员确认。不要修改原漏洞状态或报告，也不要声称状态已自动变更。"
+	}
 	if r.Notes != "" {
 		msg += "\n\n本次复测补充说明：\n" + r.Notes
 	}
@@ -226,17 +260,18 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 		return err
 	}
 	var finalStatus, verdict string
+	var applyStatus bool
 	err = tx.QueryRow(`UPDATE finding_retests SET
 	status=CASE WHEN $2='completed' AND verdict='' THEN 'failed' ELSE $2 END,
 	error=CASE WHEN $2='completed' AND verdict='' THEN 'Agent 未保存复测结论，请查看会话后重新复测' ELSE $3 END,
-	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict`, id, status, reason).Scan(&finalStatus, &verdict)
+	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict,apply_status`, id, status, reason).Scan(&finalStatus, &verdict, &applyStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // A replay must not overwrite a later manual triage decision.
 	}
 	if err != nil {
 		return err
 	}
-	if finalStatus == "completed" && verdict == "fixed" {
+	if applyStatus && finalStatus == "completed" && verdict == "fixed" {
 		// 走带通知的版本，与人工在详情页改状态共用同一套语义。
 		//
 		// 此前这里是裸的 UPDATE：复测判「已修复」时状态确实变了，但配了

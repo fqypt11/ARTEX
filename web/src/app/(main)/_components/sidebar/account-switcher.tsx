@@ -31,9 +31,9 @@ export function AccountSwitcher({
   const [activeUser, setActiveUser] = useState(users[0]);
   const [pwOpen, setPwOpen] = useState(false);
 
-  function handleLogout() {
-    auth.clearToken();
-    window.location.href = "/login";
+  async function handleLogout() {
+    try { await auth.logout(); }
+    catch (e) { window.alert(e instanceof Error ? e.message : "退出登录失败"); }
   }
 
   if (!activeUser) {
@@ -78,7 +78,7 @@ export function AccountSwitcher({
             </DropdownMenuItem>
           ))}
           <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => setPwOpen(true)}>
+          <DropdownMenuItem disabled={auth.isSSO()} onClick={() => setPwOpen(true)}>
             <KeyRound />
             修改密码
           </DropdownMenuItem>

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -42,16 +43,20 @@ const components: Components = {
       <table className="w-full border-collapse text-xs" {...p} />
     </div>
   ),
-  th: ({ node, ...p }) => (
-    <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />
-  ),
+  th: ({ node, ...p }) => <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...p} />,
   td: ({ node, ...p }) => <td className="border border-border px-2 py-1 align-top" {...p} />,
 };
 
-export function Markdown({ text }: { text: string }) {
+const restrictedComponents: Components = {
+  ...components,
+  a: ({ children }) => <span className="break-words">{children}</span>,
+  img: ({ alt }) => <span className="text-muted-foreground">{alt || "（报告图片）"}</span>,
+};
+
+export function Markdown({ text, restricted = false }: { text: string; restricted?: boolean }) {
   return (
     <div className="min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={restricted ? restrictedComponents : components}>
         {text}
       </ReactMarkdown>
     </div>

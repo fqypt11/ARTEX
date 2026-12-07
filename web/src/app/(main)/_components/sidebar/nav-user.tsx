@@ -31,11 +31,9 @@ export function NavUser({
   const { isMobile } = useSidebar();
   const [pwOpen, setPwOpen] = React.useState(false);
 
-  function handleLogout() {
-    auth.clearToken();
-    // 硬跳转：让浏览器用已清除的 cookie 发起全新请求，
-    // middleware 才能正确读到空 token 并放行 /login
-    window.location.href = "/login";
+  async function handleLogout() {
+    try { await auth.logout(); }
+    catch (e) { window.alert(e instanceof Error ? e.message : "退出登录失败"); }
   }
 
   return (
@@ -77,7 +75,7 @@ export function NavUser({
               </div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => setPwOpen(true)}>
+            <DropdownMenuItem disabled={auth.isSSO()} onClick={() => setPwOpen(true)}>
               <KeyRound />
               修改密码
             </DropdownMenuItem>

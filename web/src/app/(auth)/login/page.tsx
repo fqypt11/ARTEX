@@ -20,6 +20,7 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [ssoEnabled, setSSOEnabled] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [termsOpen, setTermsOpen] = useState(false);
   const [readToEnd, setReadToEnd] = useState(false);
@@ -41,22 +42,17 @@ export default function LoginPage() {
   }, [termsOpen]);
 
   useEffect(() => {
-    // 已登录直接进主界面（静态导出下无 middleware 代劳这层跳转）。
-    const token = auth.getToken();
-    if (token) {
-      // localStorage 可能仍有凭据但 cookie 已丢失。先同步，再发起全新请求，
-      // 避免服务端守卫或路由缓存把跳转送回仍处于 checking 状态的登录页。
-      auth.setToken(token);
-      window.location.replace("/function/tasks");
-      return;
-    }
-    api
-      .authStatus()
-      .then(({ initialized }) => {
-        if (!initialized) router.replace("/setup");
-      })
-      .catch(() => setError("无法连接到后端服务"))
-      .finally(() => setChecking(false));
+    auth.session().then((session) => {
+      setSSOEnabled(session.sso_enabled);
+      if (session.authenticated) {
+        window.location.replace(session.user?.role === "admin" ? "/function/tasks/" : "/developer/");
+        return;
+      }
+      auth.clearToken();
+      return api.authStatus().then(({ initialized }) => {
+        if (!initialized && !session.sso_enabled) router.replace("/setup");
+      });
+    }).catch(() => setError("无法连接到后端服务")).finally(() => setChecking(false));
   }, [router]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -107,11 +103,18 @@ export default function LoginPage() {
         <div className="w-full max-w-md space-y-10 py-24 lg:py-32">
           <div className="space-y-4 text-center">
             <h2 className="text-2xl font-medium tracking-tight">登录</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">欢迎回来，请输入密码以继续使用 Sigen DAST</p>
+            <p className="mx-auto max-w-xl text-muted-foreground">欢迎使用 Sigen DAST，请选择登录方式</p>
           </div>
+          {ssoEnabled && <div className="space-y-3">
+            <Button className="w-full" onClick={() => {
+              const next = new URLSearchParams(window.location.search).get("next") ?? "/developer/";
+              auth.startSSO(next);
+            }}>公司 SSO 登录</Button>
+            <p className="text-center text-sm text-muted-foreground">使用与安全运营平台相同的公司账号。首次登录默认为 developer。</p>
+          </div>}
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">
-              <Label htmlFor="username">用户名</Label>
+              <Label htmlFor="username">本地管理员账号</Label>
               <Input id="username" value="Sigen DAST" readOnly className="bg-muted text-muted-foreground" />
             </div>
             <div className="space-y-1.5">

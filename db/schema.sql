@@ -1128,6 +1128,19 @@ CREATE INDEX IF NOT EXISTS idx_finding_retests_history ON finding_retests(findin
 CREATE UNIQUE INDEX IF NOT EXISTS idx_finding_retests_active ON finding_retests(finding_id)
     WHERE status IN ('pending','running');
 
+-- Capability links grant access to exactly one finding. Raw secrets are never persisted.
+CREATE TABLE IF NOT EXISTS finding_shares (
+    id BIGSERIAL PRIMARY KEY,
+    finding_id BIGINT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+    token_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(token_hash)=32),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    revoked_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_finding_shares_finding ON finding_shares(finding_id, id DESC);
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS apply_status BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS share_id BIGINT REFERENCES finding_shares(id) ON DELETE SET NULL;
+
 -- 删除会话保留复测记录，同时解除尚未结束的复测占用。
 CREATE OR REPLACE FUNCTION stop_deleted_conversation_retest() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -1384,3 +1397,24 @@ CREATE INDEX IF NOT EXISTS idx_notification_deliveries_batch
     ON notification_deliveries(batch_id) WHERE batch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_notification_deliveries_channel
     ON notification_deliveries(channel_id, id DESC);
+-- OIDC identities and revocable BFF sessions. The browser credential is hashed.
+CREATE TABLE IF NOT EXISTS auth_users (
+ id BIGSERIAL PRIMARY KEY,
+ issuer TEXT NOT NULL,
+ subject TEXT NOT NULL,
+ username TEXT NOT NULL DEFAULT '',
+ display_name TEXT NOT NULL DEFAULT '',
+ email TEXT NOT NULL DEFAULT '',
+ mapped_role TEXT NOT NULL DEFAULT 'developer' CHECK (mapped_role IN ('admin','developer')),
+ role_override TEXT CHECK (role_override IN ('admin','developer','disabled')),
+ last_login TIMESTAMPTZ NOT NULL DEFAULT now(),
+ UNIQUE (issuer,subject)
+);
+CREATE TABLE IF NOT EXISTS auth_sessions (
+ token_hash BYTEA PRIMARY KEY CHECK (octet_length(token_hash)=32),
+ user_id BIGINT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+ csrf_token TEXT NOT NULL,
+ expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_sessions_user_idx ON auth_sessions(user_id);
+CREATE INDEX IF NOT EXISTS auth_sessions_expiry_idx ON auth_sessions(expires_at);
