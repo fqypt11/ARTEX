@@ -49,10 +49,18 @@ export const auth = {
     if (redirectingToSSO) return;
     const next = new URL(target, window.location.origin);
     if (next.origin !== window.location.origin) throw new Error("登录返回地址无效");
+    const loginOrigin = currentSession?.public_origin || window.location.origin;
+    // Secure OIDC cookies and sessionStorage must share the registered origin.
+    // Move an IP-based share URL, including its fragment, before starting SSO.
+    if (loginOrigin !== window.location.origin && next.pathname.startsWith("/share/finding")) {
+      redirectingToSSO = true;
+      window.location.assign(new URL(next.pathname + next.search + next.hash, loginOrigin).toString());
+      return;
+    }
     redirectingToSSO = true;
     this.clearToken();
     if (next.pathname.startsWith("/share/finding")) sessionStorage.setItem(returnKey, next.pathname + next.search + next.hash);
-    window.location.assign(`/api/auth/oidc/login?next=${encodeURIComponent(next.pathname + next.search)}`);
+    window.location.assign(`${loginOrigin}/api/auth/oidc/login?next=${encodeURIComponent(next.pathname + next.search)}`);
   },
 
   restoreShareReturn(): void {
