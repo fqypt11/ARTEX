@@ -31,7 +31,7 @@ function SharedFinding() {
   const id = useSearchParams().get("id") ?? "";
   const [token, setToken] = React.useState<string | null>(null);
   const [finding, setFinding] = React.useState<Finding | null>(null);
-  const [expiresAt, setExpiresAt] = React.useState("");
+  const [expiresAt, setExpiresAt] = React.useState<string | null>(null);
   const [retests, setRetests] = React.useState<FindingRetest[]>([]);
   const [error, setError] = React.useState("");
   const [loading, setLoading] = React.useState(true);
@@ -150,7 +150,7 @@ function SharedFinding() {
               <StatusBadge domain="finding" value={finding.status} dot />
             </div>
             <p className="text-xs text-muted-foreground">
-              链接有效至 {new Date(expiresAt).toLocaleString("zh-CN")}
+              {expiresAt === null ? "链接永久有效" : `链接有效至 ${new Date(expiresAt).toLocaleString("zh-CN")}`}
               。可查看本漏洞及发起复测；处理状态由平台管理员维护。
             </p>
           </div>

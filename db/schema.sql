@@ -1138,6 +1138,8 @@ CREATE TABLE IF NOT EXISTS finding_shares (
     revoked_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_finding_shares_finding ON finding_shares(finding_id, id DESC);
+-- NULL represents a permanent share. Revocation and finding scope still apply.
+ALTER TABLE finding_shares ALTER COLUMN expires_at DROP NOT NULL;
 ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS apply_status BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE finding_retests ADD COLUMN IF NOT EXISTS share_id BIGINT REFERENCES finding_shares(id) ON DELETE SET NULL;
 

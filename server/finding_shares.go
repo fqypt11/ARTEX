@@ -77,11 +77,8 @@ func (s *Server) createFindingShare(w http.ResponseWriter, r *http.Request) {
 	if !decodeConversationRequest(w, r, &req) {
 		return
 	}
-	if req.ExpiresInDays == 0 {
-		req.ExpiresInDays = 7
-	}
-	if req.ExpiresInDays < 1 || req.ExpiresInDays > 30 {
-		writeErr(w, 400, "有效期应为 1 至 30 天")
+	if req.ExpiresInDays < 0 || req.ExpiresInDays > 30 {
+		writeErr(w, 400, "有效期应为 0（永久有效）或 1 至 30 天")
 		return
 	}
 	pg := s.pg(w)
@@ -93,7 +90,11 @@ func (s *Server) createFindingShare(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "无法生成分享链接")
 		return
 	}
-	share, err := pg.CreateFindingShare(r.Context(), id, hash, time.Now().Add(time.Duration(req.ExpiresInDays)*24*time.Hour))
+	var expires time.Time
+	if req.ExpiresInDays > 0 {
+		expires = time.Now().Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour)
+	}
+	share, err := pg.CreateFindingShare(r.Context(), id, hash, expires)
 	if err != nil {
 		writeErr(w, 500, "无法生成分享链接")
 		return

@@ -104,7 +104,7 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 	if shareID != nil {
 		var allowed bool
 		err = tx.QueryRowContext(ctx, `SELECT true FROM finding_shares WHERE id=$1 AND finding_id=$2
-		AND revoked_at IS NULL AND expires_at>now() FOR SHARE`, *shareID, findingID).Scan(&allowed)
+		AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) FOR SHARE`, *shareID, findingID).Scan(&allowed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil, false, ErrFindingShareUnavailable
 		}

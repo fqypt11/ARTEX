@@ -24,7 +24,7 @@ export function findingShareClient(findingId: string, token: string) {
     return response.json();
   }
   return {
-    finding: () => request<{ finding: Finding; expires_at: string }>(""),
+    finding: () => request<{ finding: Finding; expires_at: string | null }>(""),
     retests: async () => (await request<{ retests: FindingRetest[] }>("/retests")).retests,
     startRetest: () => request<{ retest: FindingRetest; created: boolean }>("/retests", "POST"),
   };

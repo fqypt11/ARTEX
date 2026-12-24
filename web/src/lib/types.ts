@@ -740,7 +740,7 @@ export interface FindingShare {
   id: number;
   finding_id: number;
   created_at: string;
-  expires_at: string;
+  expires_at: string | null;
   revoked_at: string | null;
 }
 

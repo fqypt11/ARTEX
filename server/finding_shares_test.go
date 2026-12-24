@@ -62,6 +62,60 @@ func TestSharedRetestDTOHidesConversationAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestFindingSharePermanentLifecycle(t *testing.T) {
+	s, fid := newRetestServer(t)
+	s.jwtKey = []byte("test-admin-signing-key")
+	admin, _ := signJWT(s.jwtKey)
+	h := s.Handler()
+	base := "/api/exploration/findings/" + strconv.FormatInt(fid, 10)
+	call := func(method, path, credential, body string, isAdmin bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if isAdmin {
+			r.Header.Set("Authorization", "Bearer "+credential)
+		} else {
+			r.Header.Set(findingShareHeader, credential)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, body := range []string{`{}`, `{"expires_in_days":0}`} {
+		w := call("POST", base+"/shares", admin, body, true)
+		if w.Code != 201 {
+			t.Fatalf("create permanent share: %d %s", w.Code, w.Body)
+		}
+		var result struct {
+			Share db.FindingShare `json:"share"`
+			Path  string          `json:"path"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.Share.ExpiresAt != nil {
+			t.Fatalf("permanent expiry must be null: %s, %v", w.Body, err)
+		}
+		token := strings.Split(result.Path, "#access=")[1]
+		shared := "/api/shared/findings/" + strconv.FormatInt(fid, 10)
+		if w := call("GET", shared, token, "", false); w.Code != 200 || !strings.Contains(w.Body.String(), `"expires_at":null`) {
+			t.Fatalf("permanent share unavailable: %d %s", w.Code, w.Body)
+		}
+		if _, _, _, err := s.m.pg.CreateSharedFindingRetest(t.Context(), fid, result.Share.ID); err != nil {
+			t.Fatalf("permanent share cannot create retest: %v", err)
+		}
+		if w := call("DELETE", base+"/shares/"+strconv.FormatInt(result.Share.ID, 10), admin, "", true); w.Code != 200 {
+			t.Fatal("permanent share revocation failed", w.Body)
+		}
+		if w := call("GET", shared, token, "", false); w.Code != 401 {
+			t.Fatal("revoked permanent share accepted", w.Code)
+		}
+		if _, _, _, err := s.m.pg.CreateSharedFindingRetest(t.Context(), fid, result.Share.ID); err != db.ErrFindingShareUnavailable {
+			t.Fatalf("revoked permanent share can create retest: %v", err)
+		}
+	}
+	for _, body := range []string{`{"expires_in_days":-1}`, `{"expires_in_days":31}`} {
+		if w := call("POST", base+"/shares", admin, body, true); w.Code != 400 {
+			t.Fatalf("invalid expiry accepted: %d", w.Code)
+		}
+	}
+}
+
 func TestFindingShareScopeLifecycleAndRetest(t *testing.T) {
 	s, fid := newRetestServer(t)
 	s.jwtKey = []byte("test-admin-signing-key")

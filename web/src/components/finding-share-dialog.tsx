@@ -24,7 +24,7 @@ import type { FindingShare } from "@/lib/types";
 
 export function FindingShareDialog({ findingId }: { findingId: string }) {
   const [open, setOpen] = React.useState(false);
-  const [days, setDays] = React.useState("7");
+  const [days, setDays] = React.useState("0");
   const [shares, setShares] = React.useState<FindingShare[]>([]);
   const [link, setLink] = React.useState("");
   const [publicOrigin, setPublicOrigin] = React.useState("");
@@ -145,6 +145,7 @@ export function FindingShareDialog({ findingId }: { findingId: string }) {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="0">永久有效</SelectItem>
                 <SelectItem value="1">1 天</SelectItem>
                 <SelectItem value="7">7 天</SelectItem>
                 <SelectItem value="30">30 天</SelectItem>
@@ -171,7 +172,7 @@ export function FindingShareDialog({ findingId }: { findingId: string }) {
         ) : null}
         <div className="max-h-64 space-y-2 overflow-y-auto">
           {shares.map((item) => {
-            const expired = new Date(item.expires_at).getTime() <= Date.now();
+            const expired = item.expires_at !== null && new Date(item.expires_at).getTime() <= Date.now();
             return (
               <div key={item.id} className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
                 <div>
@@ -179,7 +180,7 @@ export function FindingShareDialog({ findingId }: { findingId: string }) {
                     分享 #{item.id} · {item.revoked_at ? "已撤销" : expired ? "已过期" : "有效"}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    到期：{new Date(item.expires_at).toLocaleString("zh-CN")}
+                    {item.expires_at === null ? "永久有效" : `到期：${new Date(item.expires_at).toLocaleString("zh-CN")}`}
                   </p>
                 </div>
                 {!item.revoked_at && !expired ? (
