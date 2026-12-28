@@ -110,7 +110,14 @@ func (s *Server) setSMSSession(w http.ResponseWriter, r *http.Request) {
 	state.mu.RUnlock()
 	if changed {
 		if err := notify.ValidateSMSSession(r.Context(), header, project); err != nil {
-			writeErr(w, 401, err.Error())
+			state.mu.Lock()
+			state.lastError = "SMS 会话验证失败：" + err.Error()
+			state.mu.Unlock()
+			status := http.StatusBadGateway
+			if notify.IsPermanent(err) {
+				status = http.StatusUnauthorized
+			}
+			writeErr(w, status, err.Error())
 			return
 		}
 	}

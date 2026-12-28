@@ -73,6 +73,9 @@ func TestSMSCloseChecksVersionIdentityAndReadback(t *testing.T) {
 			calls, patches := 0, 0
 			fakeSMS(t, func(r *http.Request) (int, any) {
 				calls++
+				if r.Method == "GET" && r.URL.Query().Get("refresh") != "force" {
+					t.Fatal("close must use a fresh issue version")
+				}
 				issue := smsTestIssue("SG-CSI-0365", "780")
 				if scenario == "expired" {
 					return 401, map[string]any{"secret": "test-secret"}
@@ -116,5 +119,21 @@ func TestSMSCloseChecksVersionIdentityAndReadback(t *testing.T) {
 				t.Fatal("unexpected update")
 			}
 		})
+	}
+}
+
+func TestSMSBusinessErrorIsUsefulAndRedactsSession(t *testing.T) {
+	old := smsHTTPClient
+	smsHTTPClient = &http.Client{Transport: smsRoundTrip(func(*http.Request) (*http.Response, error) {
+		payload, _ := json.Marshal(map[string]any{"message": "问题版本冲突：private+session/value " + "private%2Bsession%2Fvalue https://example.invalid/?token=private"})
+		return &http.Response{StatusCode: 409, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(string(payload)))}, nil
+	})}
+	t.Cleanup(func() { smsHTTPClient = old })
+	_, err := smsRequest(context.Background(), "sigen_system_session=private+session/value", "PATCH", "CSI/defects/SG-CSI-0365", map[string]any{"status": "关闭", "recordVersion": 1})
+	if err == nil || !strings.Contains(err.Error(), "问题版本冲突") || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "example.invalid") {
+		t.Fatal(err)
+	}
+	if len([]rune(smsBusinessMessage(strings.Repeat("很长的错误", 1000), "sigen_system_session=secret"))) > 245 {
+		t.Fatal("business message is not bounded")
 	}
 }

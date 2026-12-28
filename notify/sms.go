@@ -59,7 +59,7 @@ func (smsChannel) Validate(cfg map[string]any) error {
 }
 
 // SMS requests use the same fixed origin and session as the normal issue UI.
-// Responses and credentials are excluded from errors and notification history.
+// Only bounded, redacted business messages enter notification history.
 func smsRequest(ctx context.Context, cookie, method, path string, body any) (map[string]any, error) {
 	if cookie == "" || len(cookie) > 16384 || strings.ContainsAny(cookie, "\r\n") {
 		return nil, Permanent(errors.New("请先使用扩展同步 SMS 会话"))
@@ -85,13 +85,22 @@ func smsRequest(ctx context.Context, cookie, method, path string, body any) (map
 	}
 	resp, err := smsHTTPClient.Do(req)
 	if err != nil {
-		return nil, errors.New("SMS 请求未完成，请检查网络或稍后重试")
+		return nil, fmt.Errorf("SMS 连接失败：%s", redactTransportError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, Permanent(errors.New("SMS 会话已失效或当前账号无权操作，请重新同步会话"))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, respBodyLimit))
+		var failure struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(raw, &failure) == nil {
+			if message := smsBusinessMessage(failure.Message, cookie); message != "" {
+				return nil, fmt.Errorf("SMS 返回 HTTP %d：%s", resp.StatusCode, message)
+			}
+		}
 		return nil, fmt.Errorf("SMS 返回 HTTP %d", resp.StatusCode)
 	}
 	const limit = 8 << 20
@@ -112,6 +121,24 @@ func smsRequest(ctx context.Context, cookie, method, path string, body any) (map
 		return nil, Permanent(errors.New("SMS 项目不可用或当前账号无权访问"))
 	}
 	return envelope.Data, nil
+}
+
+func smsBusinessMessage(message, header string) string {
+	redact := func(secret string) {
+		if secret == "" {
+			return
+		}
+		for _, form := range []string{secret, url.QueryEscape(secret), url.PathEscape(secret)} {
+			message = strings.ReplaceAll(message, form, "[会话已隐藏]")
+		}
+	}
+	redact(header)
+	request := &http.Request{Header: http.Header{"Cookie": []string{header}}}
+	for _, cookie := range request.Cookies() {
+		redact(cookie.Value)
+	}
+	message = smsFindingURL.ReplaceAllString(message, "[链接已隐藏]")
+	return OneLine(message, 240)
 }
 
 func smsIssueKey(issue map[string]any) string {
@@ -266,7 +293,7 @@ func (c smsChannel) Send(ctx context.Context, cfg map[string]any, message Messag
 			return index, Permanent(errors.New("SMS 问题关联与项目配置不一致"))
 		}
 		path := url.PathEscape(binding.ProjectKey) + "/defects/" + url.PathEscape(binding.IssueKey)
-		issue, err := smsRequest(ctx, cfgString(cfg, "cookie_header"), "GET", path+"?refresh=0", nil)
+		issue, err := smsRequest(ctx, cfgString(cfg, "cookie_header"), "GET", path+"?refresh=force", nil)
 		if err != nil {
 			return index, err
 		}
@@ -284,7 +311,7 @@ func (c smsChannel) Send(ctx context.Context, cfg map[string]any, message Messag
 		if err != nil {
 			return index, err
 		}
-		verified, err := smsRequest(ctx, cfgString(cfg, "cookie_header"), "GET", path+"?refresh=0", nil)
+		verified, err := smsRequest(ctx, cfgString(cfg, "cookie_header"), "GET", path+"?refresh=force", nil)
 		if err != nil {
 			return index, err
 		}
