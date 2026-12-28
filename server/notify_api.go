@@ -118,6 +118,9 @@ func (s *Server) notifyMeta(w http.ResponseWriter, r *http.Request) {
 	}
 	kinds := make([]map[string]any, 0, len(notify.Kinds()))
 	for _, k := range notify.Kinds() {
+		if k == notify.KindSMS {
+			continue
+		} // Managed by the session bridge.
 		ch, _ := notify.Get(k)
 		kinds = append(kinds, map[string]any{
 			"kind":                 k,
@@ -187,6 +190,10 @@ func (s *Server) notifyCreateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Kind == nil || !notify.ValidKind(*req.Kind) {
 		writeErr(w, 400, fmt.Sprintf("渠道类型无效，可选：%s", strings.Join(notify.Kinds(), " / ")))
+		return
+	}
+	if *req.Kind == notify.KindSMS {
+		writeErr(w, 400, "请通过会话同步扩展配置 SMS 同步")
 		return
 	}
 	name := ""
@@ -273,6 +280,10 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// kind 允许修改，但改类型意味着凭据字段整套替换，不能与旧配置合并。
+	if (current.Kind == notify.KindSMS && (req.Kind != nil || req.Config != nil || req.Mode != nil || req.Filter != nil)) || (req.Kind != nil && *req.Kind == notify.KindSMS) {
+		writeErr(w, 400, "SMS 关联由会话同步管理，此处仅支持启停、名称和限流")
+		return
+	}
 	kind := current.Kind
 	if req.Kind != nil {
 		if !notify.ValidKind(*req.Kind) {
@@ -412,6 +423,10 @@ func (s *Server) notifyTestChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	channel, ok := notify.Get(ch.Kind)
+	if ch.Kind == notify.KindSMS {
+		writeErr(w, 400, "SMS 同步结果请查看投递记录")
+		return
+	}
 	if !ok {
 		writeErr(w, 400, fmt.Sprintf("渠道类型 %q 未注册", ch.Kind))
 		return

@@ -31,6 +31,7 @@ import {
 import { ConfigField, FilterSummary } from "./_components/channel-form";
 import { DeliveryList } from "./_components/delivery-list";
 import { formatBacklog, StatTile } from "./_components/stat-tile";
+import { SMSSessionPanel } from "./_components/sms-session-panel";
 
 // 本页只负责编排：加载数据、维护表单状态、调用接口。
 // 字段定义与解析在 _components/channel-fields.ts，控件与过滤摘要在
@@ -85,6 +86,10 @@ export default function NotifyPage() {
   }
 
   function openEdit(ch: NotificationChannel) {
+    if (ch.kind === "sms") {
+      toast.info("SMS 关联由会话同步管理，可在卡片上启停，执行结果见投递记录");
+      return;
+    }
     setEditing(ch);
     // filter 在后端是 Go 结构体，永远序列化成对象（不会是 null），所以不需要兜底。
     const f = ch.filter;
@@ -302,6 +307,8 @@ export default function NotifyPage() {
           />
         </div>
       )}
+
+      <SMSSessionPanel onImported={load} />
 
       <Card className="gap-3">
         <CardHeader>

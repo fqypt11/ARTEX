@@ -326,6 +326,9 @@ WHERE NOT fanned_out ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $1`, limit)
 	var toInsert []pending
 	for i, snap := range parsedSnaps {
 		for _, ch := range channels {
+			if ch.Kind == notify.KindSMS && (snap.Kind != notify.EventFindingStatusChanged || snap.ToStatus != FindingFixed) {
+				continue
+			}
 			if !notify.Match(notify.ParseFilter(ch.Filter), snap) {
 				continue
 			}

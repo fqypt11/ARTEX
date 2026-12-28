@@ -136,6 +136,9 @@ func (n *Notifier) step(ctx context.Context) {
 		if !ch.IsEnabled() {
 			continue
 		}
+		if ch.Kind == notify.KindSMS && n.s.smsSession.cookieHeader() == "" {
+			continue
+		}
 		// 令牌桶的计量单位是**消息条数**（等价于 HTTP 请求数），不是漏洞条数。
 		// 实时模式下两者相同（一条漏洞一条消息）；汇总模式下一整批漏洞合成
 		// 一条消息，所以只消耗一个令牌。
@@ -143,7 +146,7 @@ func (n *Notifier) step(ctx context.Context) {
 		// 两种模式都先问令牌桶、再按额度去领——顺序不能反，否则被限流挡下的
 		// 投递已经消耗过重试次数。
 		now := time.Now()
-		if ch.Mode == db.NotifyModeDigest {
+		if ch.Mode == db.NotifyModeDigest && ch.Kind != notify.KindSMS {
 			tokens, claimLimit := digestTickPlan()
 			if n.takeTokens(ch.ID, ch.RatePerMin, tokens, now) <= 0 {
 				continue
@@ -196,6 +199,17 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 		return
 	}
 	for _, dl := range deliveries {
+		if ch.Kind == notify.KindSMS {
+			finding, err := n.pg.GetFinding(dl.FindingID)
+			if err != nil {
+				_ = n.pg.DeferDeliveries(ctx, []int64{dl.ID}, "暂时无法核对漏洞当前状态")
+				continue
+			}
+			if finding == nil || finding.Status != db.FindingFixed {
+				_, _ = n.pg.ExecContext(ctx, `UPDATE notification_deliveries SET state='skipped',last_error='漏洞当前状态为非已修复，已跳过 SMS 关闭同步' WHERE id=$1`, dl.ID)
+				continue
+			}
+		}
 		msg, err := n.renderSingle(ctx, dl, baseURL)
 		if err != nil {
 			// 渲染失败是本地数据问题，重试不会变好。
@@ -368,6 +382,9 @@ func (n *Notifier) adapt(ch *db.NotificationChannel) (notify.Channel, map[string
 	}
 	if cfg == nil {
 		cfg = map[string]any{}
+	}
+	if ch.Kind == notify.KindSMS {
+		cfg["cookie_header"] = n.s.smsSession.cookieHeader()
 	}
 	return channel, cfg, true
 }

@@ -52,6 +52,7 @@ var registry = map[string]Channel{
 	KindWebhook:  webhookChannel{},
 	KindTelegram: telegramChannel{},
 	KindEmail:    emailChannel{},
+	KindSMS:      smsChannel{},
 }
 
 // Get 按类型取渠道实现。

@@ -639,10 +639,13 @@ func TestNotifyMetaAndSettingsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(r.Body.Bytes(), &meta); err != nil {
 		t.Fatal(err)
 	}
-	if len(meta.Kinds) != len(notify.Kinds()) {
-		t.Fatalf("meta 应列出全部 %d 个渠道，得到 %d", len(notify.Kinds()), len(meta.Kinds))
+	if len(meta.Kinds) != len(notify.Kinds())-1 {
+		t.Fatalf("meta 应列出可手动配置的 %d 个渠道，得到 %d", len(notify.Kinds())-1, len(meta.Kinds))
 	}
 	for _, k := range meta.Kinds {
+		if k.Kind == notify.KindSMS {
+			t.Fatal("SMS 必须由会话同步管理")
+		}
 		if len(k.SecretKeys) == 0 {
 			t.Errorf("渠道 %s 未上报凭据字段", k.Kind)
 		}

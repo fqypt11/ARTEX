@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RD / SMS 会话同步</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main>
+      <header><span>S</span><div><strong>RD / SMS 会话同步</strong><small>安全运营平台</small></div></header>
+      <label for="service">同步服务</label>
+      <select id="service"><option value="sms">SMS → DAST</option><option value="rd">RD → 安全运营平台</option></select>
+      <div class="destinations" aria-live="polite">
+        <section id="local-status" class="status">
+          <i></i>
+          <div><strong>本机平台</strong><p>读取同步状态…</p></div>
+        </section>
+        <section id="portal-status" class="status">
+          <i></i>
+          <div><strong>线上平台</strong><p>读取同步状态…</p></div>
+        </section>
+      </div>
+      <p class="notice" id="notice"></p>
+      <p class="notice">DAST 已修复 → SMS 关闭。会话过期后需重新登录并同步。</p>
+      <button id="sync" class="primary">立即同步</button>
+      <div class="links">
+        <button id="open-rd">打开 SMS</button>
+        <button id="open-local">打开本机</button>
+        <button id="open-portal">打开线上</button>
+      </div>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

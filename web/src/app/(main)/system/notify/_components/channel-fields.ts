@@ -11,6 +11,7 @@ export const KIND_LABEL: Record<string, string> = {
   webhook: "通用 Webhook",
   telegram: "Telegram",
   email: "邮件",
+  sms: "SMS 状态同步",
 };
 
 // 各渠道的配置字段定义。
