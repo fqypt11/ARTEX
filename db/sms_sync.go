@@ -9,6 +9,24 @@ import (
 	"github.com/Autumn-27/artex/notify"
 )
 
+// LatestSMSVerification deliberately considers the newest attempt, including
+// active or failed attempts. An older fixed result cannot justify a new opinion.
+func (d *DB) LatestSMSVerification(ctx context.Context, findingID int64) (int64, string, error) {
+	var id int64
+	var status, verdict, summary string
+	err := d.QueryRowContext(ctx, `SELECT id,status,verdict,summary FROM finding_retests WHERE finding_id=$1 ORDER BY id DESC LIMIT 1`, findingID).Scan(&id, &status, &verdict, &summary)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	if status != "completed" || verdict != "fixed" {
+		return 0, "", nil
+	}
+	return id, summary, nil
+}
+
 func (d *DB) SMSFindingNames(ctx context.Context) (map[int64]string, error) {
 	rows, err := d.QueryContext(ctx, `SELECT id,COALESCE(NULLIF(name,''),vulnclass) FROM findings`)
 	if err != nil {

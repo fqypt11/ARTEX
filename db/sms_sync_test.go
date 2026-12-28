@@ -102,3 +102,37 @@ func TestSMSFanoutOnlyFixedStatusEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestSMSVerificationNeverUsesAnOlderPassedAttempt(t *testing.T) {
+	d := notifyTestDB(t)
+	fid, err := d.AddFinding(0, 0, "sms-proof", "SMS proof", "high", "summary", "proof", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.DeleteFinding(fid) })
+	id, summary, err := d.LatestSMSVerification(t.Context(), fid)
+	if err != nil || id != 0 || summary != "" {
+		t.Fatal(id, summary, err)
+	}
+	var passed int64
+	if err = d.QueryRow(`INSERT INTO finding_retests(finding_id,status,verdict,snapshot,summary) VALUES($1,'completed','fixed','{}','真实复测结论') RETURNING id`, fid).Scan(&passed); err != nil {
+		t.Fatal(err)
+	}
+	id, summary, err = d.LatestSMSVerification(t.Context(), fid)
+	if err != nil || id != passed || summary != "真实复测结论" {
+		t.Fatal(id, summary, err)
+	}
+	for _, state := range []string{"pending", "running", "failed", "stopped", "completed"} {
+		var newer int64
+		if err = d.QueryRow(`INSERT INTO finding_retests(finding_id,status,verdict,snapshot,summary) VALUES($1,$2,'reproduced','{}','不得用旧结论代替') RETURNING id`, fid, state).Scan(&newer); err != nil {
+			t.Fatal(err)
+		}
+		id, summary, err = d.LatestSMSVerification(t.Context(), fid)
+		if err != nil || id != 0 || summary != "" {
+			t.Fatal(state, id, summary, err)
+		}
+		if _, err = d.Exec(`UPDATE finding_retests SET status='failed' WHERE id=$1`, newer); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

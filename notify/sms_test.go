@@ -31,7 +31,7 @@ func fakeSMS(t *testing.T, handler func(*http.Request) (int, any)) {
 }
 
 func smsTestIssue(key string, id string) map[string]any {
-	return map[string]any{"key": key, "code": key, "descriptionHtml": `<a href="https://sec-dast.sigenergy.com/share/finding/?id=` + id + `#access=secret">DAST</a>`, "status": "测试经理确认", "recordVersion": json.Number("9007199254740993")}
+	return map[string]any{"key": key, "code": key, "descriptionHtml": `<a href="https://sec-dast.sigenergy.com/share/finding/?id=` + id + `#access=secret">DAST</a>`, "status": "测试经理确认", "recordVersion": json.Number("9007199254740993"), "testConfirmHtml": "<p>人工确认意见</p>", "regressionResultHtml": "<p>人工回归结论</p>"}
 }
 
 func TestSMSFindingLinksRequireExactOriginAndSingleID(t *testing.T) {

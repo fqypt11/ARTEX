@@ -37,6 +37,9 @@ type Item struct {
 	// 状态变更事件专用；两项均非空时渲染成「待处理 → 已修复」。
 	FromStatus string
 	ToStatus   string
+	// SMS confirmation fields may only be filled from the latest successful retest.
+	VerifiedRetestID      int64
+	VerifiedRetestSummary string
 }
 
 // IsStatusChange 报告该条目是否为状态变更事件。

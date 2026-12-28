@@ -307,6 +307,40 @@ func (c smsChannel) Send(ctx context.Context, cfg map[string]any, message Messag
 		if version == nil {
 			return index, Permanent(errors.New("SMS 未返回问题版本，无法安全更新状态"))
 		}
+		opinions := map[string]any{"recordVersion": version}
+		for _, field := range []string{"testConfirmHtml", "regressionResultHtml"} {
+			if smsOpinionPresent(issue, field) {
+				continue
+			}
+			if item.VerifiedRetestID <= 0 || strings.TrimSpace(item.VerifiedRetestSummary) == "" {
+				return index, Permanent(errors.New("SMS 确认意见为空，且最新一次复测未成功判定已修复，无法自动补充意见"))
+			}
+			opinions[field] = smsVerificationHTML(item, cfgString(cfg, "source_origin"))
+		}
+		if len(opinions) > 1 {
+			// Follow SMS's ordinary workflow: save the required opinions before
+			// changing status, and use the version returned by the subsequent read.
+			if _, err = smsRequest(ctx, cfgString(cfg, "cookie_header"), "PATCH", path, opinions); err != nil {
+				return index, err
+			}
+			issue, err = smsRequest(ctx, cfgString(cfg, "cookie_header"), "GET", path+"?refresh=force", nil)
+			if err != nil {
+				return index, err
+			}
+			if err = validateSMSIssue(issue, binding, item.FindingID, cfgString(cfg, "source_origin")); err != nil {
+				return index, Permanent(err)
+			}
+			if cfgString(issue, "status") == "关闭" {
+				continue
+			}
+			version = issue["recordVersion"]
+			if version == nil {
+				return index, Permanent(errors.New("SMS 未返回补充意见后的问题版本"))
+			}
+			if !smsOpinionPresent(issue, "testConfirmHtml") || !smsOpinionPresent(issue, "regressionResultHtml") {
+				return index, errors.New("SMS 确认意见尚未保存成功，暂不更新关闭状态")
+			}
+		}
 		_, err = smsRequest(ctx, cfgString(cfg, "cookie_header"), "PATCH", path, map[string]any{"status": "关闭", "stateType": "closed", "recordVersion": version})
 		if err != nil {
 			return index, err
@@ -320,6 +354,54 @@ func (c smsChannel) Send(ctx context.Context, cfg map[string]any, message Messag
 		}
 	}
 	return len(message.Items), nil
+}
+
+var smsHTMLTag = regexp.MustCompile(`<[^>]*>`)
+var smsMediaTag = regexp.MustCompile(`(?i)<(?:img|video|audio|table)\b`)
+
+func smsRichTextPresent(text string) bool {
+	if smsMediaTag.MatchString(text) {
+		return true
+	}
+	plain := html.UnescapeString(smsHTMLTag.ReplaceAllString(text, ""))
+	plain = strings.NewReplacer("\u200b", "", "\ufeff", "").Replace(plain)
+	return strings.TrimSpace(plain) != ""
+}
+
+func smsOpinionPresent(issue map[string]any, field string) bool {
+	label, alias := "测试经理确认意见", "ceshijingliquerenyijian"
+	if field == "regressionResultHtml" {
+		label, alias = "回归测试结论", "huiguiceshijielun"
+	}
+	if smsRichTextPresent(cfgString(issue, field)) {
+		return true
+	}
+	if raw, ok := issue["rawFields"].(map[string]any); ok {
+		for _, key := range []string{field, label, alias} {
+			if smsRichTextPresent(cfgString(raw, key)) {
+				return true
+			}
+		}
+	}
+	if fields, ok := issue["detailFields"].([]any); ok {
+		for _, value := range fields {
+			entry, ok := value.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cfgString(entry, "fieldKey") == field || cfgString(entry, "key") == field || cfgString(entry, "label") == label {
+				if smsRichTextPresent(cfgString(entry, "html")) || smsRichTextPresent(cfgString(entry, "value")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func smsVerificationHTML(item Item, origin string) string {
+	link := origin + "/function/findings/detail/?id=" + strconv.FormatInt(item.FindingID, 10)
+	return fmt.Sprintf(`<p>【DAST 自动同步】漏洞 #%d 的最新复测 #%d 已完成，结论：已修复。</p><p>%s</p><p><a href="%s">DAST 复测记录</a></p>`, item.FindingID, item.VerifiedRetestID, html.EscapeString(OneLine(item.VerifiedRetestSummary, 2000)), html.EscapeString(link))
 }
 
 func validateSMSIssue(issue map[string]any, binding SMSBinding, finding int64, origin string) error {

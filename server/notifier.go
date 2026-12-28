@@ -216,6 +216,15 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 			_ = n.pg.FailDeliveries(ctx, []int64{dl.ID}, err.Error())
 			continue
 		}
+		if ch.Kind == notify.KindSMS {
+			id, summary, err := n.pg.LatestSMSVerification(ctx, dl.FindingID)
+			if err != nil {
+				_ = n.pg.DeferDeliveries(ctx, []int64{dl.ID}, "暂时无法读取最新复测结论")
+				continue
+			}
+			msg.Items[0].VerifiedRetestID = id
+			msg.Items[0].VerifiedRetestSummary = summary
+		}
 		n.send(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
 	}
 }
