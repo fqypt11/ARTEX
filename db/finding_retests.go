@@ -79,8 +79,8 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	return d.createFindingRetest(ctx, findingID, notes, nil)
 }
 
-// Shared requests only start the existing targeted test. They cannot supply agent
-// instructions, choose a target, or cause an automatic triage update.
+// Shared requests start the targeted test with automatic status updates after
+// successful verification. The caller cannot supply a verdict or instructions.
 func (d *DB) CreateSharedFindingRetest(ctx context.Context, findingID, shareID int64) (*FindingRetest, *Conversation, bool, error) {
 	return d.createFindingRetest(ctx, findingID, "", &shareID)
 }
@@ -138,7 +138,7 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 		return nil, nil, false, err
 	}
 	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot,apply_status,share_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING `+retestCols,
-		findingID, c.ID, strings.TrimSpace(notes), snapshot, shareID == nil, shareID))
+		findingID, c.ID, strings.TrimSpace(notes), snapshot, true, shareID))
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -156,9 +156,7 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 
 func (r *FindingRetest) InitialMessage() string {
 	msg := fmt.Sprintf("请复测漏洞 #%d。先调用 get_finding_retest_context 读取本会话关联的原始证据与约束，再执行针对性验证，最后调用 record_finding_retest_result 保存结论。", r.FindingID)
-	if !r.ApplyStatus {
-		msg += "\n本次由研发分享入口发起，仅保存复测结论与证据，漏洞处置状态由管理员确认。不要修改原漏洞状态或报告，也不要声称状态已自动变更。"
-	}
+	msg += "\n复测成功完成且结论为 fixed 后，系统自动将漏洞处置状态更新为已修复。请保存实际验证证据，由系统完成状态更新。"
 	if r.Notes != "" {
 		msg += "\n\n本次复测补充说明：\n" + r.Notes
 	}
@@ -260,18 +258,18 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 		return err
 	}
 	var finalStatus, verdict string
-	var applyStatus bool
 	err = tx.QueryRow(`UPDATE finding_retests SET
+	apply_status=true,
 	status=CASE WHEN $2='completed' AND verdict='' THEN 'failed' ELSE $2 END,
 	error=CASE WHEN $2='completed' AND verdict='' THEN 'Agent 未保存复测结论，请查看会话后重新复测' ELSE $3 END,
-	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict,apply_status`, id, status, reason).Scan(&finalStatus, &verdict, &applyStatus)
+	finished_at=now() WHERE id=$1 AND status IN ('pending','running') RETURNING status,verdict`, id, status, reason).Scan(&finalStatus, &verdict)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // A replay must not overwrite a later manual triage decision.
 	}
 	if err != nil {
 		return err
 	}
-	if applyStatus && finalStatus == "completed" && verdict == "fixed" {
+	if finalStatus == "completed" && verdict == "fixed" {
 		// 走带通知的版本，与人工在详情页改状态共用同一套语义。
 		//
 		// 此前这里是裸的 UPDATE：复测判「已修复」时状态确实变了，但配了

@@ -190,13 +190,19 @@ func TestRetestValidationAndRollback(t *testing.T) {
 }
 
 func TestRetestFixedTriageOnlyAfterSuccessfulCompletion(t *testing.T) {
-	for _, tc := range []struct{ verdict, terminal, want string }{
-		{"fixed", "completed", FindingFixed},
-		{"fixed", "failed", FindingInProgress},
-		{"fixed", "stopped", FindingInProgress},
-		{"reproduced", "completed", FindingInProgress},
-		{"inconclusive", "completed", FindingInProgress},
-		{"", "completed", FindingInProgress},
+	for _, tc := range []struct {
+		verdict, terminal, want string
+		legacy                  bool
+	}{
+		{"fixed", "completed", FindingFixed, false},
+		{"fixed", "failed", FindingInProgress, false},
+		{"fixed", "stopped", FindingInProgress, false},
+		{"reproduced", "completed", FindingInProgress, false},
+		{"inconclusive", "completed", FindingInProgress, false},
+		{"", "completed", FindingInProgress, false},
+		{"fixed", "completed", FindingFixed, true},
+		{"fixed", "failed", FindingInProgress, true},
+		{"fixed", "stopped", FindingInProgress, true},
 	} {
 		t.Run(tc.verdict+"/"+tc.terminal, func(t *testing.T) {
 			d, fid := retestDB(t)
@@ -206,6 +212,11 @@ func TestRetestFixedTriageOnlyAfterSuccessfulCompletion(t *testing.T) {
 			r, c, _, err := d.CreateFindingRetest(t.Context(), fid, "check triage")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.legacy {
+				if _, err := d.Exec(`UPDATE finding_retests SET apply_status=false WHERE id=$1`, r.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := d.StartFindingRetest(t.Context(), r.ID); err != nil {
 				t.Fatal(err)

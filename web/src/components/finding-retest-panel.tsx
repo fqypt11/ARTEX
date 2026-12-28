@@ -136,7 +136,7 @@ export function FindingRetestPanel({
                   <span className="text-muted-foreground text-xs">
                     #{item.id} · {new Date(item.created_at).toLocaleString("zh-CN")}
                   </span>
-                  {item.auto_update_status === false ? <Badge variant="outline">研发发起 · 状态待管理端确认</Badge> : null}
+                  {item.auto_update_status === false ? <Badge variant="outline">历史复测 · 未启用自动更新</Badge> : null}
                   {item.conversation_id != null ? (
                     <Button asChild variant="ghost" size="sm" className="ml-auto">
                       <Link href={`/chat?c=${item.conversation_id}`}>查看会话</Link>

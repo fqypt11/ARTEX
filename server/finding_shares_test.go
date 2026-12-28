@@ -174,6 +174,7 @@ func TestFindingShareScopeLifecycleAndRetest(t *testing.T) {
 		{"POST", base + "/retests", token, `{}`, 401},
 		{"POST", shared + "/retests", token, `{"notes":"change another finding"}`, 400},
 		{"POST", shared + "/retests", token, `{"finding_id":1}`, 400},
+		{"POST", shared + "/retests", token, `{"verdict":"fixed","status":"fixed","auto_update_status":true}`, 400},
 		{"POST", shared + "/retests", token, `{} {}`, 400},
 	} {
 		w := call(tc.method, tc.path, tc.credential, tc.body, false)
@@ -217,8 +218,8 @@ func TestFindingShareScopeLifecycleAndRetest(t *testing.T) {
 	waitRetestIdle(t, s)
 	f, _ := s.m.pg.GetFinding(fid)
 	rows, err := s.m.pg.ListFindingRetests(fid)
-	if err != nil || len(rows) != 1 || rows[0].Verdict != "fixed" || rows[0].Status != "completed" || f.Status != db.FindingPending || f.Evidence != "original proof" {
-		t.Fatalf("shared retest changed triage or lost result: f=%+v rows=%+v err=%v", f, rows, err)
+	if err != nil || len(rows) != 1 || !rows[0].ApplyStatus || rows[0].Verdict != "fixed" || rows[0].Status != "completed" || f.Status != db.FindingFixed || f.Evidence != "original proof" {
+		t.Fatalf("shared retest did not apply verified result: f=%+v rows=%+v err=%v", f, rows, err)
 	}
 	w = call("GET", shared+"/retests", token, "", false)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"conversation_id":null`) || strings.Contains(w.Body.String(), `"snapshot"`) {

@@ -202,7 +202,7 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
-		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。仅当 auto_update_status 为 true 且会话成功结束、结论为 fixed 时，系统自动将状态改为已修复；研发分享入口复测仅记录结果，由管理员维护状态。必须提供实际检查证据，无法确认时写明阻塞原因。",
+		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论。会话成功结束且结论为 fixed 时，系统自动将漏洞状态更新为已修复，适用于管理端和研发分享入口。必须提供实际检查证据，无法确认时写明阻塞原因。",
 			objSchema(map[string]any{
 				"verdict":  map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
 				"summary":  strParam("本次复测结论摘要"),

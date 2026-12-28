@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/oauth2"
 )
@@ -192,6 +195,25 @@ func TestSSODeveloperAuthorizationAndRevocation(t *testing.T) {
 		if out := call(tc.method, tc.path, tc.session, tc.share, tc.csrf); out.Code != tc.want {
 			t.Fatalf("%s %s: %d want %d %s", tc.method, tc.path, out.Code, tc.want, out.Body)
 		}
+	}
+	var retestCalls int
+	setRetestProvider(s, retestProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		retestCalls++
+		if retestCalls == 1 {
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "shared-fixed", Name: "record_finding_retest_result", Input: json.RawMessage(`{"verdict":"fixed","summary":"修复验证通过","evidence":"正常对照可用，原触发条件失效。"}`)}}}, "tool_use", llm.Usage{}, nil
+		}
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("复测结论已保存")}}, "end_turn", llm.Usage{}, nil
+	}})
+	if out := call("POST", shared+"/retests", true, true, csrf); out.Code != http.StatusAccepted {
+		t.Fatalf("developer retest: %d %s", out.Code, out.Body)
+	}
+	waitRetestIdle(t, s)
+	finding, err := s.m.pg.GetFinding(fid)
+	if err != nil || finding.Status != db.FindingFixed {
+		t.Fatalf("verified developer retest did not update status: %+v %v", finding, err)
+	}
+	if out := call("PATCH", "/api/exploration/findings/"+strconv.FormatInt(fid, 10), true, true, csrf); out.Code != http.StatusForbidden {
+		t.Fatalf("developer gained manual status permission: %d %s", out.Code, out.Body)
 	}
 	admin := "admin"
 	if _, err = s.m.pg.SetAuthUserRole(t.Context(), u.ID, &admin); err != nil {

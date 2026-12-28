@@ -151,7 +151,7 @@ function SharedFinding() {
             </div>
             <p className="text-xs text-muted-foreground">
               {expiresAt === null ? "链接永久有效" : `链接有效至 ${new Date(expiresAt).toLocaleString("zh-CN")}`}
-              。可查看本漏洞及发起复测；处理状态由平台管理员维护。
+              。可查看本漏洞及发起复测，复测确认修复后系统自动更新处理状态。
             </p>
           </div>
           <Card>
@@ -166,7 +166,7 @@ function SharedFinding() {
             <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
               <div className="space-y-2">
                 <CardTitle>修复复测</CardTitle>
-                <CardDescription>部署修复后，可发起针对原问题的验证。复测结论与处理状态分别记录。</CardDescription>
+                <CardDescription>复测成功完成并确认修复后，处理状态自动更新为「已修复」。</CardDescription>
               </div>
               <Button disabled={submitting || retests.some(active)} onClick={() => void startRetest()}>
                 <RotateCcwIcon className="size-4" />
