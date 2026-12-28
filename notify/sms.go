@@ -308,14 +308,11 @@ func (c smsChannel) Send(ctx context.Context, cfg map[string]any, message Messag
 			return index, Permanent(errors.New("SMS 未返回问题版本，无法安全更新状态"))
 		}
 		opinions := map[string]any{"recordVersion": version}
-		for _, field := range []string{"testConfirmHtml", "regressionResultHtml"} {
-			if smsOpinionPresent(issue, field) {
-				continue
-			}
+		if !smsOpinionPresent(issue, "testConfirmHtml") {
 			if item.VerifiedRetestID <= 0 || strings.TrimSpace(item.VerifiedRetestSummary) == "" {
 				return index, Permanent(errors.New("SMS 确认意见为空，且最新一次复测未成功判定已修复，无法自动补充意见"))
 			}
-			opinions[field] = smsVerificationHTML(item, cfgString(cfg, "source_origin"))
+			opinions["testConfirmHtml"] = smsVerificationHTML(item, cfgString(cfg, "source_origin"))
 		}
 		if len(opinions) > 1 {
 			// Follow SMS's ordinary workflow: save the required opinions before
@@ -337,7 +334,7 @@ func (c smsChannel) Send(ctx context.Context, cfg map[string]any, message Messag
 			if version == nil {
 				return index, Permanent(errors.New("SMS 未返回补充意见后的问题版本"))
 			}
-			if !smsOpinionPresent(issue, "testConfirmHtml") || !smsOpinionPresent(issue, "regressionResultHtml") {
+			if !smsOpinionPresent(issue, "testConfirmHtml") {
 				return index, errors.New("SMS 确认意见尚未保存成功，暂不更新关闭状态")
 			}
 		}

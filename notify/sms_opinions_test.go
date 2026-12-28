@@ -48,12 +48,15 @@ func TestSMSConfirmationUsesVerifiedRetestAndPreservesHumanOpinions(t *testing.T
 					if scenario == "missing-proof" {
 						t.Fatal("wrote confirmation without a verified retest")
 					}
+					if _, exists := body["regressionResultHtml"]; exists {
+						t.Fatal("only the test manager confirmation may be filled")
+					}
 					if body["recordVersion"] != json.Number(strconv.Itoa(version)) {
 						t.Fatal("stale update version", body)
 					}
 					version++
 					if body["status"] == "关闭" {
-						if !smsOpinionPresent(issue, "testConfirmHtml") || !smsOpinionPresent(issue, "regressionResultHtml") {
+						if !smsOpinionPresent(issue, "testConfirmHtml") {
 							t.Fatal("closed before opinions were saved")
 						}
 						if len(body) != 3 {
@@ -72,7 +75,7 @@ func TestSMSConfirmationUsesVerifiedRetestAndPreservesHumanOpinions(t *testing.T
 								t.Fatal("overwrote existing confirmation")
 							}
 						}
-						for _, field := range []string{"testConfirmHtml", "regressionResultHtml"} {
+						for _, field := range []string{"testConfirmHtml"} {
 							if scenario == "one-empty" && field == "testConfirmHtml" {
 								continue
 							}
